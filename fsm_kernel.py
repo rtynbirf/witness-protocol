@@ -130,6 +130,8 @@ def transition(
             raise KernelError("duplicate event_id")
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
         current = meta["state"]
+        if current == "DONE":
+            raise KernelError("terminal state cannot accept transitions")
         result = decide(current, facts)
         if result["state"] in ("HALT", "QUARANTINE"):
             raise KernelError("policy rejected transition: " + result["reason"])
