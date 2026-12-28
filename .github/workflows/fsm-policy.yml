@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Проверка таблицы состояний и критериев
-        run: python3 -m unittest tests/test_fsm.py -v
+        run: python3 tests/test_fsm.py -v
       - name: Проверка свидетельств и цепи
         run: |
           python3 verify_witness.py witness/ --files
