@@ -96,6 +96,37 @@ class KernelTests(unittest.TestCase):
         with self.assertRaises(KernelError):
             verify_ledger(self.db)
 
+    def test_rehashed_but_illegal_transition_is_rejected(self):
+        self.move("first")
+        import sqlite3
+        conn = sqlite3.connect(self.db)
+        row = conn.execute("SELECT seq,event_id,prev_hash,from_state,to_state,actor,"
+                           "proof_sha256,facts_json,canon_version FROM events").fetchone()
+        seq, event_id, prev_hash, from_state, _, actor, proof, facts_json, canon = row
+        body = {
+            "seq": seq, "event_id": event_id, "prev_hash": prev_hash,
+            "from_state": from_state, "to_state": "APPLY", "actor": actor,
+            "proof_sha256": proof, "facts": json.loads(facts_json),
+            "canon_version": canon,
+        }
+        encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        forged_hash = hashlib.sha256(encoded).hexdigest()
+        conn.execute("UPDATE events SET to_state='APPLY', event_hash=? WHERE event_id=?",
+                     (forged_hash, event_id))
+        conn.execute("UPDATE kernel_meta SET state='APPLY', head_hash=? WHERE singleton=1",
+                     (forged_hash,))
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(KernelError, "forbidden by the Canon"):
+            verify_ledger(self.db)
+
+    def test_verifier_does_not_create_missing_database(self):
+        missing = self.root / "must-not-be-created.sqlite"
+        with self.assertRaises(KernelError):
+            verify_ledger(missing)
+        self.assertFalse(missing.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
