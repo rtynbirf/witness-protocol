@@ -1,38 +1,39 @@
 {
-  "schema": "witness/1",
-  "witness_id": "WP-0001",
-  "claim": {
-    "предмет": "издание ПРОТОКОЛА СВИДЕТЕЛЬСТВА (тело witness-protocol)",
-    "суть": "спека v0.1, JSON Schema и stdlib-верификатор реализованы и проходят тесты",
-    "тело": "rtynbirf/witness-protocol"
-  },
-  "evidence": {
-    "run_id": "local-2026-12-28-unittest",
-    "sha": "PENDING_PUSH",
-    "такт": "2026-12-28",
-    "sha256": "a838ed9e7db81a59620f61e30b49211ecff63fd4702c26fa9c51cd4cc86b7c58",
-    "artifacts": [
-      "SPEC.md",
-      "evidence.schema.json",
-      "verify_witness.py",
-      "tests/test_witness_protocol.py"
-    ],
-    "test_command": "python3 -m unittest discover -s tests -v",
-    "test_cases": 11
-  },
-  "status": {
-    "execution_status": "PASSED",
-    "acceptance_status": "IMPLEMENTED_NOT_ACCEPTED"
-  },
-  "limitations": [
-    "цепь доказывает целостность записей относительно сохранённого корня; переписывание всей истории и корня требует отдельной защиты истории Git",
-    "протокол не доказывает корректность принимаемых пунктов — только факт машинной проверки",
-    "WP-0001 издано с sha=PENDING_PUSH; это свидетельство реализации, не приёмка Хозяина"
+ "schema": "witness/1",
+ "witness_id": "WP-0001",
+ "claim": {
+  "предмет": "издание ПРОТОКОЛА СВИДЕТЕЛЬСТВА (тело witness-protocol)",
+  "суть": "спека v0.1, JSON Schema и stdlib-верификатор реализованы и проходят тесты",
+  "тело": "rtynbirf/witness-protocol"
+ },
+ "evidence": {
+  "run_id": "local-2026-12-28-unittest",
+  "sha": "PENDING_PUSH",
+  "такт": "2026-12-28",
+  "sha256": "a838ed9e7db81a59620f61e30b49211ecff63fd4702c26fa9c51cd4cc86b7c58",
+  "artifacts": [
+   "SPEC.md",
+   "evidence.schema.json",
+   "verify_witness.py",
+   "tests/test_witness_protocol.py"
   ],
-  "notes": [
-    "вещество-источник: genesis-engine-project/genesis GENESIS/production/cycle-212/*_EVIDENCE.json",
-    "запись включена в локальную цепь ledger.jsonl; никаких внешних API и адаптеров для записи и проверки"
-  ],
-  "utc": "2026-12-28T00:00:00Z",
-  "actor": "агент-сессия Z.ai (полимат+мультиагент) по прямому поручению Хозяина 2026-12-28"
+  "test_command": "python3 -m unittest discover -s tests -v",
+  "test_cases": 11
+ },
+ "status": {
+  "execution_status": "PASSED",
+  "acceptance_status": "IMPLEMENTED_NOT_ACCEPTED"
+ },
+ "limitations": [
+  "локальный прогон, не CI: run_id внешнего прогона появится в INV_LEDGER после пуша",
+  "sha PENDING_PUSH: хеш HEAD вписывается в SSOT (index/projects.json) — это внешнее свидетельство",
+  "протокол не доказывает корректность принимаемых пунктов — только факт машинной проверки",
+  "MCP-обёртка и поле Agent Card заявлены в §5 спеки, реализуются приёмкой Хозяина"
+ ],
+ "notes": [
+  "вещество-источник: genesis-engine-project/genesis GENESIS/production/cycle-212/*_EVIDENCE.json",
+  "статус честный: тело издано, приёмка Хозяином впереди — IMPLEMENTED_NOT_ACCEPTED"
+ ],
+ "utc": "2026-12-28T00:00:00Z",
+ "actor": "агент-сессия Z.ai (полимат+мультиагент) по прямому поручению Хозяина 2026-12-28"
 }
