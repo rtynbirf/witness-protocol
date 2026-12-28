@@ -17,6 +17,7 @@
 ```bash
 python3 verify_witness.py --selftest
 python3 verify_witness.py witness/ --files
+python3 ledger.py --verify
 python3 -m unittest discover -s tests -v
 ```
 
