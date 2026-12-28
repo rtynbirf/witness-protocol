@@ -56,6 +56,7 @@ def _load_authority() -> dict[str, list[str]]:
 
 
 def _connect(path: str | Path) -> sqlite3.Connection:
+    """Open the writable ledger and create its schema if needed."""
     db = sqlite3.connect(str(path), timeout=30, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
@@ -88,6 +89,17 @@ def _connect(path: str | Path) -> sqlite3.Connection:
     return db
 
 
+def _connect_readonly(path: str | Path) -> sqlite3.Connection:
+    """Open an existing ledger without schema creation or metadata writes."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    try:
+        db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise KernelError("ledger is unavailable for read-only verification") from exc
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def transition(
     db_path: str | Path,
     *,
@@ -106,7 +118,7 @@ def transition(
         raise KernelError("unknown actor")
     if "execute_transition" not in authority[actor]:
         raise KernelError("actor lacks execute_transition authority")
-    if not _HASH.fullmatch(proof_sha256 or ""):
+    if not isinstance(proof_sha256, str) or not _HASH.fullmatch(proof_sha256):
         raise KernelError("proof_sha256 must be a lowercase SHA-256 digest")
     if not isinstance(facts, dict):
         raise KernelError("facts must be an object")
@@ -158,17 +170,26 @@ def transition(
 
 
 def verify_ledger(db_path: str | Path) -> dict[str, Any]:
-    """Verify sequence, hash links, event hashes, and the materialized head."""
-    db = _connect(db_path)
+    """Read-only replay of the ledger against the applicable transition law."""
+    db = _connect_readonly(db_path)
     try:
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
+        if meta is None or meta["canon_version"] != _CANON_VERSION:
+            raise KernelError("missing metadata or unsupported Canon version")
         previous = "0" * 64
         expected_seq = 1
         state = _INITIAL_STATE
         for row in db.execute("SELECT * FROM events ORDER BY seq"):
             if row["seq"] != expected_seq or row["prev_hash"] != previous:
                 raise KernelError("ledger sequence or predecessor mismatch")
-            facts = json.loads(row["facts_json"])
+            if row["canon_version"] != meta["canon_version"]:
+                raise KernelError("event Canon version mismatch")
+            if not isinstance(row["proof_sha256"], str) or not _HASH.fullmatch(row["proof_sha256"]):
+                raise KernelError("invalid evidence digest format in ledger")
+            try:
+                facts = json.loads(row["facts_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise KernelError("invalid facts JSON in ledger") from exc
             body = {
                 "seq": row["seq"], "event_id": row["event_id"],
                 "prev_hash": row["prev_hash"], "from_state": row["from_state"],
@@ -178,6 +199,10 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
             }
             if row["from_state"] != state or _digest(body) != row["event_hash"]:
                 raise KernelError("ledger event hash or state continuity mismatch")
+            # Re-evaluate the transition law; a valid hash is not proof of a legal transition.
+            result = decide(state, facts)
+            if result["state"] in ("HALT", "QUARANTINE") or result["state"] != row["to_state"]:
+                raise KernelError("ledger contains a transition forbidden by the Canon")
             previous = row["event_hash"]
             state = row["to_state"]
             expected_seq += 1
@@ -186,5 +211,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
             raise KernelError("materialized state does not match verified ledger")
         return {"valid": True, "seq": meta["seq"], "state": state,
                 "head_hash": previous, "canon_version": meta["canon_version"]}
+    except sqlite3.Error as exc:
+        raise KernelError("ledger schema or contents are invalid") from exc
     finally:
         db.close()
