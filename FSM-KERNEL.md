@@ -52,3 +52,27 @@ verify_ledger("state.sqlite")
 
 The initial state is always `OBSERVE` for a new ledger. The caller cannot
 supply `state`, `from_state`, or an authority mapping.
+
+## Independent verification boundary
+
+`fsm_verifier.py` is a separately implemented, read-only replay verifier. It
+does not import `fsm.py` or `fsm_kernel.py`; it independently derives the
+next state from Canon v1 predicates and checks every recorded transition,
+event hash, sequence number, predecessor hash, and materialized head.
+
+Run it with:
+
+```sh
+python3 -c 'from fsm_verifier import verify_ledger; print(verify_ledger("state.sqlite"))'
+```
+
+The test suite includes exhaustive differential vectors over all 1,024 boolean
+fact combinations for each non-terminal state, plus a re-hashed illegal-event
+case. Differential agreement is evidence of implementation conformance over
+the tested domain, not proof that the Canon itself is correct.
+
+The verifier still does not authenticate actor identity, validate the semantic
+truth of external evidence, or protect a local database against an attacker
+who can replace both the ledger and the verifier code. Those require separate
+trust anchors and external checkpoints. A valid local replay is therefore not
+a `PROVEN` account-wide health claim.
