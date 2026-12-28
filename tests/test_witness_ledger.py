@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ledger import append_witness, verify_ledger
+from ledger import LEDGER, append_witness, verify_ledger
 
 SAMPLE = {
     "schema": "witness/1",
@@ -37,6 +37,10 @@ class LedgerTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_committed_seed_is_valid(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(verify_ledger(LEDGER, root=root), (True, 1, "цепь цела"))
 
     def test_append_and_verify(self):
         entry = append_witness(self.witness, self.ledger, self.root)
