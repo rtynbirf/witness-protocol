@@ -7,6 +7,8 @@
 | Параметр | Значение |
 |---|---|
 | Спека | [SPEC.md](SPEC.md) · v0.2 · `witness/1` + внутренняя летопись |
+| Конечный автомат | [FSM.md](FSM.md) · OBSERVE → VALIDATE → PLAN → APPLY → VERIFY → RECORD → DONE |
+| Ядро переходов | [fsm.py](fsm.py) · детерминированная функция, stdlib-only |
 | Схема | [evidence.schema.json](evidence.schema.json) · JSON Schema draft 2020-12 |
 | Верификатор | [verify_witness.py](verify_witness.py) · только stdlib |
 | Летопись | [ledger.jsonl](ledger.jsonl) · цепь SHA-256 свидетельств |
