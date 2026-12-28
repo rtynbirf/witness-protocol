@@ -1,0 +1,145 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/rtynbirf/witness-protocol/evidence.schema.json",
+ "title": "Свидетельство (witness/1)",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema",
+  "witness_id",
+  "claim",
+  "evidence",
+  "status",
+  "limitations",
+  "utc",
+  "actor"
+ ],
+ "properties": {
+  "schema": {
+   "const": "witness/1"
+  },
+  "witness_id": {
+   "type": "string",
+   "pattern": "^WP-\\d{4}$"
+  },
+  "claim": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "предмет",
+    "суть",
+    "тело"
+   ],
+   "properties": {
+    "предмет": {
+     "type": "string",
+     "minLength": 1
+    },
+    "суть": {
+     "type": "string",
+     "minLength": 8
+    },
+    "тело": {
+     "type": "string",
+     "minLength": 3
+    }
+   }
+  },
+  "evidence": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "run_id",
+    "sha",
+    "такт",
+    "artifacts",
+    "test_command",
+    "test_cases"
+   ],
+   "properties": {
+    "run_id": {
+     "type": "string",
+     "minLength": 1
+    },
+    "sha": {
+     "type": "string",
+     "pattern": "^([0-9a-f]{7,64}|PENDING_PUSH)$"
+    },
+    "http": {
+     "type": [
+      "integer",
+      "string"
+     ]
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "такт": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+    },
+    "artifacts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1
+    },
+    "test_command": {
+     "type": "string",
+     "minLength": 4
+    },
+    "test_cases": {
+     "type": "integer",
+     "minimum": 1
+    }
+   }
+  },
+  "status": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "execution_status",
+    "acceptance_status"
+   ],
+   "properties": {
+    "execution_status": {
+     "enum": [
+      "PENDING_CI",
+      "PASSED",
+      "FAILED"
+     ]
+    },
+    "acceptance_status": {
+     "enum": [
+      "ACCEPTED",
+      "IMPLEMENTED_NOT_ACCEPTED",
+      "REJECTED"
+     ]
+    }
+   }
+  },
+  "limitations": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "minItems": 1
+  },
+  "notes": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "utc": {
+   "type": "string",
+   "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+  },
+  "actor": {
+   "type": "string",
+   "minLength": 2
+  }
+ }
+}
