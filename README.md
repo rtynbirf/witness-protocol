@@ -9,7 +9,7 @@
 | Спека | [SPEC.md](SPEC.md) · v0.2 · `witness/1` + внутренняя летопись |
 | Схема | [evidence.schema.json](evidence.schema.json) · JSON Schema draft 2020-12 |
 | Верификатор | [verify_witness.py](verify_witness.py) · только stdlib |\n| Летопись | [ledger.jsonl](ledger.jsonl) · цепь SHA-256 свидетельств |\n| Исполнитель летописи | [ledger.py](ledger.py) · только stdlib |\n| Схема летописи | [ledger.schema.json](ledger.schema.json) |
-| Свидетельство об издании | [witness/WP-0001.json](witness/WP-0001.json) |
+| Свидетельства | [WP-0001](witness/WP-0001.json) · [WP-0002](witness/WP-0002.json) |
 | Статус тела | `IMPLEMENTED_NOT_ACCEPTED` — честный красный: издано, приёмка Хозяина впереди |
 
 ## Проверка в три команды
