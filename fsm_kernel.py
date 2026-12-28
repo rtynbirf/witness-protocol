@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Stateful FSM kernel with a transactional SQLite event ledger.
 
-The existing decide() function remains a pure policy evaluator. This module is
-the stateful entry point: state is loaded from the ledger, never supplied by
-the caller. The ledger is tamper-evident, not tamper-proof; independent
-verification and protected repository history remain required.
+Authority is loaded from a repository-local, versioned manifest rather than
+accepted as a transition argument. The manifest is policy, not authentication:
+production trust still depends on protected review/branch controls.
 """
 from __future__ import annotations
 
@@ -20,6 +19,7 @@ from fsm import decide
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 _INITIAL_STATE = "OBSERVE"
 _CANON_VERSION = "1"
+AUTHORITY_FILE = Path(__file__).with_name("authority.json")
 
 
 class KernelError(Exception):
@@ -32,6 +32,27 @@ def _canonical(value: Any) -> str:
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _load_authority() -> dict[str, list[str]]:
+    """Load a strict, versioned allowlist from the fixed manifest location."""
+    try:
+        raw = json.loads(AUTHORITY_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise KernelError("authority manifest unavailable or invalid") from exc
+    if not isinstance(raw, dict) or set(raw) != {"version", "actors"}:
+        raise KernelError("authority manifest has an invalid shape")
+    if raw["version"] != 1 or not isinstance(raw["actors"], dict):
+        raise KernelError("unsupported authority manifest")
+    actors: dict[str, list[str]] = {}
+    for actor, capabilities in raw["actors"].items():
+        if (not isinstance(actor, str) or not actor or
+                not isinstance(capabilities, list) or
+                any(not isinstance(item, str) or not item for item in capabilities) or
+                len(capabilities) != len(set(capabilities))):
+            raise KernelError("invalid actor entry in authority manifest")
+        actors[actor] = capabilities
+    return actors
 
 
 def _connect(path: str | Path) -> sqlite3.Connection:
@@ -74,17 +95,21 @@ def transition(
     actor: str,
     proof_sha256: str,
     facts: dict[str, bool],
-    authority: dict[str, list[str]],
 ) -> dict[str, Any]:
     """Apply exactly the next policy transition using ledger-derived state."""
-    if not event_id or len(event_id) > 200:
+    if not isinstance(event_id, str) or not event_id or len(event_id) > 200:
         raise KernelError("invalid event_id")
-    if not actor or actor not in authority:
+    if not isinstance(actor, str) or not actor:
+        raise KernelError("invalid actor")
+    authority = _load_authority()
+    if actor not in authority:
         raise KernelError("unknown actor")
     if "execute_transition" not in authority[actor]:
         raise KernelError("actor lacks execute_transition authority")
     if not _HASH.fullmatch(proof_sha256 or ""):
         raise KernelError("proof_sha256 must be a lowercase SHA-256 digest")
+    if not isinstance(facts, dict):
+        raise KernelError("facts must be an object")
 
     db = _connect(db_path)
     try:
