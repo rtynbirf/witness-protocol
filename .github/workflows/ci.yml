@@ -26,5 +26,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: "Проверка свидетельств и их артефактов"
+        run: python3 verify_witness.py witness/ --files
+
+      - name: "Проверка внутренней цепи летописи"
+        run: python3 ledger.py --verify
+
       - name: "Тесты (храповик: тесты только добавляются)"
         run: python3 -m unittest discover -s tests -v
