@@ -15,7 +15,7 @@
 | Свидетельства | [WP-0001](witness/WP-0001.json) · [WP-0002](witness/WP-0002.json) |
 | Статус тела | `IMPLEMENTED_NOT_ACCEPTED` — честный красный: издано, приёмка Хозяина впереди |
 
-## Проверка в три команды
+## Проверка
 
 ```bash
 python3 verify_witness.py --selftest
@@ -38,7 +38,7 @@ python3 -m unittest discover -s tests -v
 отклоняются локальной проверкой.
 
 ```bash
-python3 ledger.py --append witness/WP-0001.json
+python3 ledger.py --append witness/WP-NNNN.json  # путь к новому, ещё не внесённому свидетельству
 python3 ledger.py --verify
 python3 -m unittest discover -s tests -v
 ```
