@@ -3,8 +3,8 @@
   "state": "РАЗЛИЧИТЬ",
   "chain": {
     "ok": true,
-    "n": 1,
-    "head": "7d5dc96bf5fcaac2"
+    "n": 2,
+    "head": "1950b49d61ed7199"
   },
   "flags": [],
   "open_gaps": [],
@@ -44,14 +44,21 @@
   },
   "next_test": [],
   "sources": [],
-  "graph_counts": {},
+  "graph_counts": {
+    "цепь": 1
+  },
   "history_tail": [
     {
       "n": 1,
       "state": "РАЗЛИЧИТЬ",
       "event": "наблюдение"
+    },
+    {
+      "n": 2,
+      "state": "РАЗЛИЧИТЬ",
+      "event": "наблюдение"
     }
   ],
   "notes": [],
-  "ts": "2026-12-28T10:32:45Z"
+  "ts": "2026-12-28T10:33:56Z"
 }
