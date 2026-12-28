@@ -40,7 +40,7 @@ class LedgerTests(unittest.TestCase):
 
     def test_committed_seed_is_valid(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertEqual(verify_ledger(LEDGER, root=root), (True, 1, "цепь цела"))
+        self.assertEqual(verify_ledger(LEDGER, root=root), (True, 2, "цепь цела"))
 
     def test_append_and_verify(self):
         entry = append_witness(self.witness, self.ledger, self.root)
