@@ -55,6 +55,16 @@ def _load_authority() -> dict[str, list[str]]:
     return actors
 
 
+def _authorize(actor: str) -> str:
+    """Require execute_transition now; return a digest of the policy relied on."""
+    authority = _load_authority()
+    if actor not in authority:
+        raise KernelError("unknown actor")
+    if "execute_transition" not in authority[actor]:
+        raise KernelError("actor lacks execute_transition authority")
+    return _digest(authority)
+
+
 def _connect(path: str | Path) -> sqlite3.Connection:
     """Open the writable ledger and create its schema if needed."""
     db = sqlite3.connect(str(path), timeout=30, isolation_level=None)
@@ -113,11 +123,7 @@ def transition(
         raise KernelError("invalid event_id")
     if not isinstance(actor, str) or not actor:
         raise KernelError("invalid actor")
-    authority = _load_authority()
-    if actor not in authority:
-        raise KernelError("unknown actor")
-    if "execute_transition" not in authority[actor]:
-        raise KernelError("actor lacks execute_transition authority")
+    _authorize(actor)  # fail fast, before the ledger is created
     if not isinstance(proof_sha256, str) or not _HASH.fullmatch(proof_sha256):
         raise KernelError("proof_sha256 must be a lowercase SHA-256 digest")
     if not isinstance(facts, dict):
@@ -126,6 +132,8 @@ def transition(
     db = _connect(db_path)
     try:
         db.execute("BEGIN IMMEDIATE")
+        # Waiting for the writer lock can take up to 30 s: authorize again under it.
+        policy = _authorize(actor)
         if db.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone():
             raise KernelError("duplicate event_id")
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
@@ -160,6 +168,9 @@ def transition(
             "UPDATE kernel_meta SET state=?, seq=?, head_hash=? WHERE singleton=1",
             (result["state"], body["seq"], event_hash),
         )
+        # Narrows, but cannot close, the window: a file is not covered by SQLite locks.
+        if _authorize(actor) != policy:
+            raise KernelError("authority manifest changed during transition")
         db.execute("COMMIT")
         return {"state": result["state"], "action": result["action"],
                 "seq": body["seq"], "event_hash": event_hash}
@@ -175,6 +186,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
     """Read-only replay of the ledger against the applicable transition law."""
     db = _connect_readonly(db_path)
     try:
+        db.execute("BEGIN")  # metadata and events must come from one snapshot
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
         if meta is None or meta["canon_version"] != _CANON_VERSION:
             raise KernelError("missing metadata or unsupported Canon version")

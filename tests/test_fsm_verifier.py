@@ -119,6 +119,31 @@ class IndependentVerifierTests(unittest.TestCase):
                        proof_sha256=PROOF, facts=GOOD)
         self.assertEqual(verify_ledger(self.db)["state"], "DONE")
 
+    def test_concurrent_append_does_not_break_replay(self):
+        def append(event_id):
+            transition(self.db, event_id=event_id, actor="ci-runner",
+                       proof_sha256=PROOF, facts=GOOD)
+
+        append("first")
+        real_connect = sqlite3.connect
+        fired = []
+
+        def traced_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            if kwargs.get("uri"):
+                def on_statement(sql):
+                    if sql.startswith("SELECT * FROM events") and not fired:
+                        fired.append(True)
+                        with patch("sqlite3.connect", real_connect):
+                            append("concurrent")
+                conn.set_trace_callback(on_statement)
+            return conn
+
+        with patch("sqlite3.connect", traced_connect):
+            result = verify_ledger(self.db)
+        self.assertTrue(fired)
+        self.assertEqual(result["seq"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

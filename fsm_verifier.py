@@ -96,6 +96,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
         raise VerificationError("ledger unavailable for read-only verification") from exc
 
     try:
+        db.execute("BEGIN")  # metadata and events must come from one snapshot
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
         if meta is None:
             raise VerificationError("missing ledger metadata")

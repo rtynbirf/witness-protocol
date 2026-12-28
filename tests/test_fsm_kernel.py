@@ -82,8 +82,39 @@ class KernelTests(unittest.TestCase):
                        proof_sha256="", facts=GOOD)
 
     def test_failed_criteria_do_not_advance_state(self):
+        self.move("observe")
+        self.move("validate")  # now in PLAN, where diff_bounded is enforced
         with self.assertRaises(KernelError):
             self.move("unsafe", dict(GOOD, diff_bounded=False))
+        self.assertEqual(verify_ledger(self.db)["seq"], 2)
+
+    def revoke(self):
+        self.authority.write_text('{"version": 1, "actors": {}}', encoding="utf-8")
+
+    def test_revocation_while_waiting_for_lock_is_honoured(self):
+        import fsm_kernel
+        real = fsm_kernel._connect
+
+        def connect_then_revoke(path):
+            db = real(path)
+            self.revoke()
+            return db
+
+        with patch("fsm_kernel._connect", connect_then_revoke):
+            with self.assertRaises(KernelError):
+                self.move("late")
+        self.assertEqual(verify_ledger(self.db)["seq"], 0)
+
+    def test_revocation_before_commit_rolls_back(self):
+        from fsm import decide
+
+        def decide_then_revoke(state, facts):
+            self.revoke()
+            return decide(state, facts)
+
+        with patch("fsm_kernel.decide", decide_then_revoke):
+            with self.assertRaises(KernelError):
+                self.move("revoked")
         self.assertEqual(verify_ledger(self.db)["seq"], 0)
 
     def test_tampering_is_detected(self):
