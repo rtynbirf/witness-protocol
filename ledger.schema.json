@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Запись внутренней летописи свидетельств",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "seq",
+    "witness_id",
+    "witness_path",
+    "witness_sha256",
+    "prev_hash",
+    "entry_hash"
+  ],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "witness_id": {
+      "type": "string",
+      "pattern": "^WP-\\d{4}$"
+    },
+    "witness_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "witness_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "prev_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "entry_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
