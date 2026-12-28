@@ -1,0 +1,107 @@
+import hashlib
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fsm_kernel import transition
+from fsm_verifier import VerificationError, verify_ledger
+
+GOOD = {key: True for key in (
+    "inventory_complete", "scope_known", "tests_defined", "tests_passed",
+    "diff_bounded", "non_destructive", "secrets_clear", "evidence_present",
+    "ledger_valid", "reversible",
+)}
+PROOF = hashlib.sha256(b"independent-verifier-test").hexdigest()
+
+
+class IndependentVerifierTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.db = self.root / "ledger.sqlite"
+        self.authority = self.root / "authority.json"
+        self.authority.write_text(json.dumps({
+            "version": 1,
+            "actors": {"ci-runner": ["execute_transition"]},
+        }), encoding="utf-8")
+        self.authority_patch = patch("fsm_kernel.AUTHORITY_FILE", self.authority)
+        self.authority_patch.start()
+
+    def tearDown(self):
+        self.authority_patch.stop()
+        self.tmp.cleanup()
+
+    def build_valid_ledger(self):
+        for index in range(6):
+            transition(self.db, event_id=f"independent-{index}", actor="ci-runner",
+                       proof_sha256=PROOF, facts=GOOD)
+
+    def test_independent_replay_accepts_valid_ledger(self):
+        self.build_valid_ledger()
+        result = verify_ledger(self.db)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["state"], "DONE")
+        self.assertEqual(result["seq"], 6)
+        self.assertEqual(result["verifier"], "independent-fsm-verifier-v1")
+
+    def test_verifier_does_not_import_executor_policy(self):
+        self.build_valid_ledger()
+        with patch("fsm.decide", side_effect=AssertionError("executor called")):
+            self.assertTrue(verify_ledger(self.db)["valid"])
+
+    def test_missing_database_is_not_created(self):
+        missing = self.root / "missing.sqlite"
+        with self.assertRaises(VerificationError):
+            verify_ledger(missing)
+        self.assertFalse(missing.exists())
+
+    def test_read_only_connection_rejects_writes(self):
+        self.build_valid_ledger()
+        uri = self.db.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM events")
+        finally:
+            conn.close()
+
+    def test_rehashed_but_illegal_transition_is_rejected_independently(self):
+        transition(self.db, event_id="first", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        conn = sqlite3.connect(self.db)
+        row = conn.execute(
+            "SELECT seq,event_id,prev_hash,from_state,actor,proof_sha256,facts_json,canon_version "
+            "FROM events"
+        ).fetchone()
+        seq, event_id, prev_hash, from_state, actor, proof, facts_json, canon = row
+        body = {
+            "seq": seq, "event_id": event_id, "prev_hash": prev_hash,
+            "from_state": from_state, "to_state": "DONE", "actor": actor,
+            "proof_sha256": proof, "facts": json.loads(facts_json),
+            "canon_version": canon,
+        }
+        encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        forged_hash = hashlib.sha256(encoded).hexdigest()
+        conn.execute("UPDATE events SET to_state='DONE', event_hash=?", (forged_hash,))
+        conn.execute("UPDATE kernel_meta SET state='DONE', head_hash=?", (forged_hash,))
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(VerificationError, "independent Canon replay"):
+            verify_ledger(self.db)
+
+    def test_terminal_state_cannot_accept_another_event(self):
+        self.build_valid_ledger()
+        with self.assertRaises(VerificationError):
+            # Forge a second row using the executor's own API after DONE; this
+            # must be rejected by the independent verifier even if re-hashed.
+            transition(self.db, event_id="after-done", actor="ci-runner",
+                       proof_sha256=PROOF, facts=GOOD)
+        self.assertEqual(verify_ledger(self.db)["state"], "DONE")
+
+
+if __name__ == "__main__":
+    unittest.main()
