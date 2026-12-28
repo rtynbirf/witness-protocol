@@ -67,7 +67,7 @@ python3 verify_witness.py --selftest          # встроенные векто�
 
 `ledger.py` — только Python stdlib и локальные файлы:
 ```bash
-python3 ledger.py --append witness/WP-0001.json
+python3 ledger.py --append witness/WP-NNNN.json  # путь к новому, ещё не внесённому свидетельству
 python3 ledger.py --verify
 python3 -m unittest discover -s tests -v
 ```
