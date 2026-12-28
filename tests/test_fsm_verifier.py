@@ -6,8 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fsm_kernel import transition
-from fsm_verifier import VerificationError, verify_ledger
+from fsm import decide
+from fsm_kernel import KernelError, transition
+from fsm_verifier import VerificationError, _derive_next_state, verify_ledger
 
 GOOD = {key: True for key in (
     "inventory_complete", "scope_known", "tests_defined", "tests_passed",
@@ -93,11 +94,27 @@ class IndependentVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, "independent Canon replay"):
             verify_ledger(self.db)
 
+    def test_differential_conformance_over_all_boolean_fact_vectors(self):
+        from itertools import product
+
+        keys = (
+            "inventory_complete", "scope_known", "tests_defined", "tests_passed",
+            "diff_bounded", "non_destructive", "secrets_clear", "evidence_present",
+            "ledger_valid", "reversible",
+        )
+        for values in product((False, True), repeat=len(keys)):
+            facts = dict(zip(keys, values))
+            for state in ("OBSERVE", "VALIDATE", "PLAN", "APPLY", "VERIFY", "RECORD"):
+                expected = decide(state, facts)["state"]
+                if expected in ("HALT", "QUARANTINE"):
+                    with self.assertRaises(VerificationError):
+                        _derive_next_state(state, facts)
+                else:
+                    self.assertEqual(_derive_next_state(state, facts), expected)
+
     def test_terminal_state_cannot_accept_another_event(self):
         self.build_valid_ledger()
-        with self.assertRaises(VerificationError):
-            # Forge a second row using the executor's own API after DONE; this
-            # must be rejected by the independent verifier even if re-hashed.
+        with self.assertRaises(KernelError):
             transition(self.db, event_id="after-done", actor="ci-runner",
                        proof_sha256=PROOF, facts=GOOD)
         self.assertEqual(verify_ledger(self.db)["state"], "DONE")
