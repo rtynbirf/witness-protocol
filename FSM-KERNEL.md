@@ -1,33 +1,41 @@
 # FSM-KERNEL: stateful transition boundary
 
-This repository now distinguishes two interfaces:
+This repository distinguishes two interfaces:
 
-- `fsm.decide(state, facts)` is a **pure policy function**. It is useful for
-  simulation and must never be treated as an authoritative state transition.
+- `fsm.decide(state, facts)` is a **pure policy function** for simulation. It is
+  not an authoritative state transition.
 - `fsm_kernel.transition(...)` is the stateful boundary. It derives current
-  state from a SQLite ledger, serializes writers with `BEGIN IMMEDIATE`,
-  enforces actor capabilities, rejects duplicate event IDs, requires a
-  SHA-256 proof reference, and records a hash-linked event transactionally.
+  state from SQLite, serializes writers with `BEGIN IMMEDIATE`, loads actor
+  capabilities from the fixed `authority.json` manifest, rejects duplicate
+  event IDs, requires a SHA-256-shaped evidence reference, and records a
+  hash-linked event transactionally.
 
-## Guarantees and limits
+## Authority boundary
 
-The kernel prevents callers from selecting an arbitrary starting state through
-its stateful API. It rejects duplicate event IDs and detects modification,
-reordering, truncation relative to the materialized head, and broken hash links
-when the ledger is verified.
+The transition API no longer accepts an authority mapping from its caller.
+The manifest is versioned and validated strictly; malformed or unavailable
+manifests fail closed. This removes the direct API-level privilege-map injection
+present in the first increment.
 
-A local hash chain is **tamper-evident, not tamper-proof**. A principal able to
-rewrite both the database and its metadata can reconstruct it. Production
-deployment therefore still requires protected Git history, independently
-stored checkpoints, and a verifier outside the executor's authority domain.
-The proof digest is a reference/integrity value; this implementation does not
-claim to validate the semantic truth of the referenced evidence.
+**This is not cryptographic actor authentication.** A process able to replace
+the checked-out code or manifest can still alter policy. Production use requires
+protected branch/review controls and a verifier outside the executor's write
+authority. Do not treat the actor string as a verified identity merely because
+it appears in the manifest.
 
-The authority mapping is supplied by the caller in this first increment. It is
-a policy input, not a protected identity provider. Do not grant execution
-authority based on self-asserted agent metadata. The next increment must bind
-this mapping to a protected, versioned authority manifest and add independent
-attestation.
+## Evidence and history limits
+
+The `proof_sha256` field is only a digest-shaped reference included in the
+event hash. This kernel does not fetch, authenticate, or semantically validate
+the referenced evidence. A caller can still submit a fabricated digest.
+
+The local hash chain is **tamper-evident, not tamper-proof**. A principal able
+to rewrite both the database and its metadata can reconstruct it. Independent
+checkpoints and an independently operated verifier remain required.
+
+The verifier checks sequence continuity, predecessor links, event hashes, and
+the materialized head. It does not by itself prove the truth of facts or the
+identity/independence of the actor.
 
 ## API
 
@@ -38,10 +46,9 @@ transition(
     actor="ci-runner",
     proof_sha256="<64 lowercase hex characters>",
     facts={...},
-    authority={"ci-runner": ["execute_transition"]},
 )
 verify_ledger("state.sqlite")
 ```
 
 The initial state is always `OBSERVE` for a new ledger. The caller cannot
-supply `state` or `from_state`.
+supply `state`, `from_state`, or an authority mapping.
