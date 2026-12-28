@@ -34,7 +34,7 @@ class KernelTests(unittest.TestCase):
 
     def test_caller_cannot_supply_or_jump_state(self):
         # The API has no state parameter; a fresh ledger can only start at OBSERVE.
-        with self.assertRaises(KernelError):
+        with self.assertRaises(TypeError):
             transition(self.db, event_id="jump", actor="ci-runner",
                        proof_sha256=PROOF, facts=GOOD,
                        authority=AUTHORITY, state="APPLY")
