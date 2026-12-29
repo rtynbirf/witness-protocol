@@ -86,6 +86,75 @@ def _derive_next_state(state: str, facts: Any) -> str:
     raise VerificationError("state has no permitted transition")
 
 
+def _canonical_policy(actors: dict[str, list[str]]) -> str:
+    return json.dumps({"version": 1, "actors": actors}, ensure_ascii=False,
+                      sort_keys=True, separators=(",", ":"))
+
+
+def _verify_authority_registry(
+    db: sqlite3.Connection,
+) -> tuple[dict[int, dict[str, list[str]]], int, dict[int, int | None]]:
+    tables = {r["name"] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    has_versions = "authority_versions" in tables
+    has_head = "authority_head" in tables
+    if not has_versions and not has_head:
+        # Legacy ledger predating the registry: replay remains useful, but authority is UNKNOWN.
+        return {}, 0, {}
+    if has_versions != has_head:
+        raise VerificationError("authority registry is incomplete")
+    versions: dict[int, dict[str, list[str]]] = {}
+    effective_sequences: dict[int, int | None] = {}
+    version_columns = {r["name"] for r in db.execute("PRAGMA table_info(authority_versions)")}
+    has_effective_seq = "effective_seq" in version_columns
+    previous_hash = None
+    expected = 1
+    for row in db.execute("SELECT * FROM authority_versions ORDER BY version"):
+        if row["version"] != expected:
+            raise VerificationError("authority version sequence is discontinuous")
+        try:
+            policy = json.loads(row["policy_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise VerificationError("invalid historical authority policy JSON") from exc
+        if not isinstance(policy, dict) or set(policy) != {"version", "actors"} or policy["version"] != 1:
+            raise VerificationError("invalid historical authority policy shape")
+        actors = policy["actors"]
+        if not isinstance(actors, dict):
+            raise VerificationError("invalid historical authority actors")
+        normalized = {}
+        for actor, caps in actors.items():
+            if (not isinstance(actor, str) or not actor or not isinstance(caps, list)
+                    or any(not isinstance(c, str) or not c for c in caps)
+                    or len(caps) != len(set(caps))):
+                raise VerificationError("invalid historical authority actor entry")
+            normalized[actor] = sorted(caps)
+        canonical = _canonical_policy(normalized)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if canonical != row["policy_json"] or digest != row["policy_hash"]:
+            raise VerificationError("historical authority policy hash mismatch")
+        if row["previous_hash"] != previous_hash:
+            raise VerificationError("authority version predecessor hash mismatch")
+        creator = row["created_by"]
+        if not isinstance(creator, str) or not creator:
+            raise VerificationError("authority version has an invalid creator")
+        if expected > 1:
+            previous_policy = versions[expected - 1]
+            if "manage_authority" not in previous_policy.get(creator, []):
+                raise VerificationError(
+                    "authority version creator lacked manage_authority in the previous policy"
+                )
+        versions[int(row["version"])] = normalized
+        effective_sequences[int(row["version"])] = (
+            int(row["effective_seq"]) if has_effective_seq and row["effective_seq"] is not None else None
+        )
+        previous_hash = digest
+        expected += 1
+    head = db.execute("SELECT current_version FROM authority_head WHERE singleton=1").fetchone()
+    if head is None or head["current_version"] != len(versions) or not versions:
+        raise VerificationError("authority head does not match version history")
+    return versions, int(head["current_version"]), effective_sequences
+
+
 def verify_ledger(db_path: str | Path) -> dict[str, Any]:
     """Independently replay Canon and historical authority snapshots read-only."""
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
