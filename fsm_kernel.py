@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from fsm import decide
 
@@ -282,6 +282,10 @@ def _ensure_authority_registry(db: sqlite3.Connection) -> None:
         # Historical activation order cannot be inferred safely; keep NULL and
         # let the independent verifier report PARTIAL for those old versions.
         db.execute("ALTER TABLE authority_versions ADD COLUMN effective_seq INTEGER")
+    if "envelope_json" not in version_columns:
+        # Signed-authority increment: envelopes are stored for audit; historical
+        # unsigned rows deliberately remain NULL (append-only law).
+        db.execute("ALTER TABLE authority_versions ADD COLUMN envelope_json TEXT")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(events)")}
     if "authority_version" not in columns:
         db.execute("ALTER TABLE events ADD COLUMN authority_version INTEGER")
@@ -397,6 +401,83 @@ def update_authority(
         db.close()
 
 
+def update_authority_signed(
+    db_path: str | Path, *, envelope: Mapping[str, Any],
+    trusted_roots: Mapping[str, str],
+) -> dict[str, Any]:
+    """Append a root-certified, actor-signed policy version (increment 2).
+
+    Authorization is cryptographic, not manifest-based: the envelope must carry
+    a certificate signed by an operator-supplied trust root and a policy
+    signature binding the exact current head hash. Verification happens before
+    any write; unsigned history is never rewritten.
+    """
+    from authority_crypto import AuthoritySignatureError, verify_signed_authority
+
+    if not isinstance(envelope, Mapping):
+        raise KernelError("authority envelope must be a mapping")
+    if not isinstance(trusted_roots, Mapping) or not trusted_roots:
+        raise KernelError("trusted roots must be a non-empty operator-supplied mapping")
+    db = _connect(db_path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        head = db.execute(
+            "SELECT current_version FROM authority_head WHERE singleton=1"
+        ).fetchone()
+        if head is None:
+            raise KernelError("authority head is missing")
+        current = db.execute(
+            "SELECT policy_hash FROM authority_versions WHERE version=?",
+            (head["current_version"],),
+        ).fetchone()
+        if current is None:
+            raise KernelError("current authority version is missing")
+        try:
+            verdict = verify_signed_authority(
+                envelope, trusted_roots,
+                expected_previous_hash=current["policy_hash"],
+            )
+        except AuthoritySignatureError as exc:
+            raise KernelError("signed authority envelope rejected: " + str(exc)) from exc
+        actors = _validate_policy(dict(envelope["policy"]))
+        doc = _policy_document(actors)
+        digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
+        envelope_doc = _canonical(dict(envelope["policy"]))
+        if doc != envelope_doc or digest != verdict["policy_hash"]:
+            raise KernelError("signed policy does not match its cryptographic binding")
+        next_version = int(head["current_version"]) + 1
+        effective_seq = db.execute(
+            "SELECT seq FROM kernel_meta WHERE singleton=1"
+        ).fetchone()["seq"] + 1
+        envelope_json = json.dumps(
+            dict(envelope), ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"),
+        )
+        db.execute(
+            "INSERT INTO authority_versions "
+            "(version,policy_json,policy_hash,previous_hash,created_by,created_at,"
+            "effective_seq,envelope_json) VALUES (?,?,?,?,?,?,?,?)",
+            (next_version, doc, digest, current["policy_hash"], verdict["created_by"],
+             __import__("datetime").datetime.now(
+                 __import__("datetime").timezone.utc).isoformat(),
+             effective_seq, envelope_json),
+        )
+        db.execute("UPDATE authority_head SET current_version=? WHERE singleton=1",
+                   (next_version,))
+        db.execute("COMMIT")
+        return {
+            "authority_version": next_version, "authority_hash": digest,
+            "signature_status": "VALID", "created_by": verdict["created_by"],
+            "root_key_id": verdict["root_key_id"], "key_id": verdict["key_id"],
+        }
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+
 def transition(
     db_path: str | Path, *, event_id: str, actor: str,
     proof_sha256: str, facts: dict[str, bool],
@@ -461,11 +542,17 @@ def transition(
         db.close()
 
 
-def verify_ledger(db_path: str | Path) -> dict[str, Any]:
-    """Compatibility entry point; the separately implemented verifier owns replay."""
+def verify_ledger(
+    db_path: str | Path, *, trusted_roots: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """Compatibility entry point; the separately implemented verifier owns replay.
+
+    trusted_roots, when supplied, additionally verifies stored signed authority
+    envelopes against operator-pinned Ed25519 roots (read-only).
+    """
     from fsm_verifier import VerificationError, verify_ledger as independent_verify
     try:
-        return independent_verify(db_path)
+        return independent_verify(db_path, trusted_roots=trusted_roots)
     except VerificationError as exc:
         message = str(exc)
         if "independent Canon replay" in message:
