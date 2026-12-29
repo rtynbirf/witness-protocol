@@ -145,8 +145,13 @@ class IndependentVerifierTests(unittest.TestCase):
         conn.execute("DELETE FROM authority_versions WHERE version=1")
         conn.commit()
         conn.close()
-        with self.assertRaisesRegex(VerificationError, "version sequence is discontinuous"):
+        # Deleting the head version fails closed either at head binding or sequence walk.
+        with self.assertRaisesRegex(
+            VerificationError,
+            r"version sequence is discontinuous|authority head does not match version history",
+        ):
             verify_ledger(self.db)
+
     def test_future_authority_version_cannot_authorize_past_event(self):
         transition(self.db, event_id="before-policy-change", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
@@ -161,8 +166,8 @@ class IndependentVerifierTests(unittest.TestCase):
             "SELECT seq,event_id,prev_hash,from_state,to_state,actor,proof_sha256,"
             "facts_json,canon_version,authority_version,authority_hash FROM events"
         ).fetchone()
-        (seq,event_id,prev_hash,from_state,to_state,actor,proof,facts_json,canon,
-         _old_version,_old_hash) = row
+        (seq, event_id, prev_hash, from_state, to_state, actor, proof, facts_json, canon,
+         _old_version, _old_hash) = row
         policy_hash = conn.execute(
             "SELECT policy_hash FROM authority_versions WHERE version=2"
         ).fetchone()[0]
