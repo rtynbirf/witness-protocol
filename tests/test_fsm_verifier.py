@@ -17,6 +17,35 @@ GOOD = {key: True for key in (
 )}
 PROOF = hashlib.sha256(b"independent-verifier-test").hexdigest()
 
+def _rehash_authority_records(conn: sqlite3.Connection) -> None:
+    """Recompute the integrity chain after a deliberate metadata rewrite.
+
+    This lets semantic verifier tests get past the lower-level tamper detector
+    and exercise the specific invariant they are intended to test.
+    """
+    rows = conn.execute(
+        "SELECT version, policy_json, policy_hash, previous_hash, created_by, "
+        "created_at, effective_seq FROM authority_versions ORDER BY version"
+    ).fetchall()
+    previous_record_hash = None
+    for row in rows:
+        body = {
+            "version": int(row[0]), "policy_json": row[1],
+            "policy_hash": row[2], "previous_hash": row[3],
+            "created_by": row[4], "created_at": row[5],
+            "effective_seq": int(row[6]) if row[6] is not None else None,
+            "previous_record_hash": previous_record_hash,
+        }
+        encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        record_hash = hashlib.sha256(encoded).hexdigest()
+        conn.execute(
+            "UPDATE authority_versions SET previous_record_hash=?, record_hash=? WHERE version=?",
+            (previous_record_hash, record_hash, row[0]),
+        )
+        previous_record_hash = record_hash
+
+
 
 class IndependentVerifierTests(unittest.TestCase):
     def setUp(self):
@@ -151,6 +180,7 @@ class IndependentVerifierTests(unittest.TestCase):
         conn.execute(
             "UPDATE authority_versions SET created_by='ci-runner' WHERE version=2"
         )
+        _rehash_authority_records(conn)
         conn.commit()
         conn.close()
         with self.assertRaisesRegex(
