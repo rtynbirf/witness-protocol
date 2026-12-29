@@ -181,6 +181,88 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         self.assertEqual(verified["seq"], 2)
         self.assertTrue(verified.get("valid", True))
 
+    def test_transition_snapshot_is_serialized_before_concurrent_authority_revocation(self):
+        snapshot_loaded = threading.Event()
+        release_transition = threading.Event()
+        update_started = threading.Event()
+        original_current_policy = __import__("fsm_kernel")._current_policy
+        outcomes: dict[str, object] = {}
+
+        def hold_transition_snapshot(db):
+            snapshot = original_current_policy(db)
+            if threading.current_thread().name == "authority-bound-transition":
+                snapshot_loaded.set()
+                if not release_transition.wait(timeout=10):
+                    raise TimeoutError("transition snapshot was not released")
+            return snapshot
+
+        def do_transition():
+            try:
+                outcomes["transition"] = self.move("serialized-before-revocation")
+            except BaseException as exc:  # noqa: BLE001 — surfaced below
+                outcomes["transition"] = exc
+
+        def do_revoke():
+            update_started.set()
+            try:
+                outcomes["revoke"] = update_authority(
+                    self.db,
+                    actor="authority-admin",
+                    policy={
+                        "version": 1,
+                        "actors": {
+                            "ci-runner": ["read_only"],
+                            "authority-admin": ["manage_authority"],
+                        },
+                    },
+                )
+            except BaseException as exc:  # noqa: BLE001 — surfaced below
+                outcomes["revoke"] = exc
+
+        with patch("fsm_kernel._current_policy", side_effect=hold_transition_snapshot):
+            transition_thread = threading.Thread(
+                target=do_transition, name="authority-bound-transition"
+            )
+            transition_thread.start()
+            self.assertTrue(snapshot_loaded.wait(timeout=10))
+
+            revoke_thread = threading.Thread(target=do_revoke, name="authority-revocation")
+            revoke_thread.start()
+            self.assertTrue(update_started.wait(timeout=10))
+            release_transition.set()
+
+            transition_thread.join(timeout=20)
+            revoke_thread.join(timeout=20)
+
+        self.assertFalse(transition_thread.is_alive())
+        self.assertFalse(revoke_thread.is_alive())
+        self.assertNotIsInstance(outcomes.get("transition"), BaseException)
+        self.assertNotIsInstance(outcomes.get("revoke"), BaseException)
+        self.assertEqual(outcomes["transition"]["authority_version"], 1)
+        self.assertEqual(outcomes["revoke"]["authority_version"], 2)
+
+        conn = sqlite3.connect(self.db)
+        event = conn.execute(
+            "SELECT authority_version, authority_hash FROM events WHERE event_id=?",
+            ("serialized-before-revocation",),
+        ).fetchone()
+        versions = {
+            row[0]: (row[1], row[2])
+            for row in conn.execute(
+                "SELECT version, policy_hash, effective_seq FROM authority_versions"
+            )
+        }
+        conn.close()
+        self.assertEqual(event[0], 1)
+        self.assertEqual(event[1], versions[1][0])
+        self.assertEqual(versions[1][1], 1)
+        self.assertEqual(versions[2][1], 2)
+
+        verified = independent_verify(self.db)
+        self.assertTrue(verified["valid"])
+        self.assertEqual(verified["status"], "VALID")
+        self.assertTrue(verified["authority_timeline_complete"])
+
     def test_authority_update_races_transition_without_ledger_corruption(self):
         self.move("before-race")
         barrier = threading.Barrier(2)
