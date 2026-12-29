@@ -30,6 +30,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Python dependencies
+        run: python3 -m pip install --disable-pip-version-check -r requirements.txt
+
       - name: "Проверка свидетельств и их артефактов"
         run: python3 verify_witness.py witness/ --files
 
