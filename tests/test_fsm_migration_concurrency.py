@@ -251,5 +251,60 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         self.assertGreaterEqual(result.get("authority_head", 0), 2)
 
 
+    def test_legacy_with_existing_events_survives_migration(self):
+        """Migration preserves a non-empty legacy ledger and its replay history."""
+        conn = sqlite3.connect(self.db)
+        _legacy_schema(conn)
+        facts = json.dumps(GOOD, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        body = {
+            "seq": 1,
+            "event_id": "legacy-seed-1",
+            "prev_hash": "0" * 64,
+            "from_state": "OBSERVE",
+            "to_state": "VALIDATE",
+            "actor": "ci-runner",
+            "proof_sha256": PROOF,
+            "facts": GOOD,
+            "canon_version": "1",
+        }
+        event_hash = hashlib.sha256(
+            json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        conn.execute(
+            "INSERT INTO events "
+            "(seq,event_id,prev_hash,event_hash,from_state,to_state,actor,"
+            "proof_sha256,facts_json,canon_version) "
+            "VALUES (1,?,?,?,?,?,?,?,?,?)",
+            ("legacy-seed-1", "0" * 64, event_hash, "OBSERVE", "VALIDATE",
+             "ci-runner", PROOF, facts, "1"),
+        )
+        conn.execute(
+            "UPDATE kernel_meta SET state=?, seq=?, head_hash=? WHERE singleton=1",
+            ("VALIDATE", 1, event_hash),
+        )
+        conn.commit()
+        conn.close()
+
+        self.move("post-legacy-history")
+
+        conn = sqlite3.connect(self.db)
+        seq = conn.execute("SELECT seq FROM kernel_meta WHERE singleton=1").fetchone()[0]
+        n_events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(authority_versions)")}
+        legacy_eff = conn.execute(
+            "SELECT effective_seq FROM authority_versions WHERE version=1"
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual(seq, 2)
+        self.assertEqual(n_events, 2)
+        self.assertIn("effective_seq", cols)
+        self.assertIsNone(legacy_eff)
+
+        result = independent_verify(self.db)
+        self.assertTrue(result.get("valid"))
+        self.assertEqual(result.get("status"), "PARTIAL")
+        self.assertFalse(result.get("authority_timeline_complete", True))
+
+
 if __name__ == "__main__":
     unittest.main()
