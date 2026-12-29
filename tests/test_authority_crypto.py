@@ -37,6 +37,7 @@ class SignedAuthorityTests(unittest.TestCase):
             "actor": "authority-admin",
             "key_id": "authority-admin-key-1",
             "public_key": actor_public,
+            "root_key_id": "offline-root-2026",
         }
         certificate = {
             **certificate_body,
@@ -67,7 +68,9 @@ class SignedAuthorityTests(unittest.TestCase):
         }
 
     def test_valid_root_certified_policy(self):
-        result = verify_signed_authority(self.envelope, self.roots)
+        result = verify_signed_authority(
+            self.envelope, self.roots, expected_previous_hash=None
+        )
         self.assertEqual(result["status"], "VALID")
         self.assertEqual(result["created_by"], "authority-admin")
 
