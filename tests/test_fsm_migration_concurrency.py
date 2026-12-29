@@ -374,6 +374,45 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         self.assertEqual(verified["status"], "VALID")
         self.assertTrue(verified["authority_timeline_complete"])
 
+    def test_independent_verifier_rejects_non_monotonic_authority_activation_history(self):
+        self.move("nonmonotonic-v1-event")
+        policy_v2 = {
+            "version": 1,
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "auditor": ["read_only"],
+            },
+        }
+        policy_v3 = {
+            "version": 1,
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "auditor": ["read_only"],
+                "observer": ["read_only"],
+            },
+        }
+        update_authority(self.db, actor="authority-admin", policy=policy_v2)
+        update_authority(self.db, actor="authority-admin", policy=policy_v3)
+
+        conn = sqlite3.connect(self.db)
+        # Both versions are scheduled before the next event; v3 may legitimately
+        # share v2's activation sequence, but it may not precede v2.
+        conn.execute(
+            "UPDATE authority_versions SET effective_seq=3 WHERE version=2"
+        )
+        conn.execute(
+            "UPDATE authority_versions SET effective_seq=2 WHERE version=3"
+        )
+        conn.commit()
+        conn.close()
+
+        with self.assertRaisesRegex(
+            VerificationError, "authority activation sequence is not monotonic"
+        ):
+            independent_verify(self.db)
+
     def test_independent_verifier_rejects_authority_activation_sequence_tampering(self):
         self.move("activation-tamper-v1")
         update_authority(
