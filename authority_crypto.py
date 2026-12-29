@@ -16,7 +16,6 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-_UNSET = object()
 
 
 class AuthoritySignatureError(ValueError):
@@ -64,7 +63,7 @@ def verify_signed_authority(
     envelope: Mapping[str, Any],
     trusted_roots: Mapping[str, str],
     *,
-    expected_previous_hash: str | None | object = _UNSET,
+    expected_previous_hash: str | None,
 ) -> dict[str, str]:
     """Verify root-certified actor key and actor-signed authority policy.
 
@@ -91,7 +90,7 @@ def verify_signed_authority(
         not isinstance(previous_hash, str) or not _HEX64.fullmatch(previous_hash)
     ):
         raise AuthoritySignatureError("invalid previous authority hash")
-    if expected_previous_hash is not _UNSET and previous_hash != expected_previous_hash:
+    if previous_hash != expected_previous_hash:
         raise AuthoritySignatureError("authority predecessor mismatch")
 
     policy = envelope["policy"]
