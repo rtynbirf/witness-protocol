@@ -306,5 +306,55 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         self.assertFalse(result.get("authority_timeline_complete", True))
 
 
+    def test_new_events_bind_exact_authority_snapshot_and_verify_valid(self):
+        result = self.move("authority-bound-event")
+        conn = sqlite3.connect(self.db)
+        conn.row_factory = sqlite3.Row
+        event = conn.execute(
+            "SELECT authority_version, authority_hash FROM events WHERE event_id=?",
+            ("authority-bound-event",),
+        ).fetchone()
+        policy = conn.execute(
+            "SELECT policy_hash, effective_seq FROM authority_versions WHERE version=?",
+            (event["authority_version"],),
+        ).fetchone()
+        conn.close()
+
+        self.assertIsNotNone(event["authority_version"])
+        self.assertIsNotNone(event["authority_hash"])
+        self.assertEqual(result["authority_version"], event["authority_version"])
+        self.assertEqual(result["authority_hash"], event["authority_hash"])
+        self.assertEqual(event["authority_hash"], policy["policy_hash"])
+        self.assertEqual(policy["effective_seq"], 1)
+        verified = independent_verify(self.db)
+        self.assertTrue(verified["valid"])
+        self.assertEqual(verified["status"], "VALID")
+        self.assertTrue(verified["authority_timeline_complete"])
+
+    def test_independent_verifier_rejects_tampered_event_authority_hash(self):
+        self.move("authority-hash-tamper")
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE events SET authority_hash=? WHERE event_id=?",
+            ("f" * 64, "authority-hash-tamper"),
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaises(VerificationError):
+            independent_verify(self.db)
+
+    def test_independent_verifier_rejects_missing_event_authority_version(self):
+        self.move("authority-version-tamper")
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE events SET authority_version=? WHERE event_id=?",
+            (999, "authority-version-tamper"),
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaises(VerificationError):
+            independent_verify(self.db)
+
+
 if __name__ == "__main__":
     unittest.main()
