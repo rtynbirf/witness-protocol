@@ -93,14 +93,14 @@ def _canonical_policy(actors: dict[str, list[str]]) -> str:
 
 def _verify_authority_registry(
     db: sqlite3.Connection,
-) -> tuple[dict[int, dict[str, list[str]]], int, dict[int, int | None]]:
+) -> tuple[dict[int, dict[str, list[str]]], int, dict[int, int | None], bool]:
     tables = {r["name"] for r in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
     has_versions = "authority_versions" in tables
     has_head = "authority_head" in tables
     if not has_versions and not has_head:
         # Legacy ledger predating the registry: replay remains useful, but authority is UNKNOWN.
-        return {}, 0, {}
+        return {}, 0, {}, False
     if has_versions != has_head:
         raise VerificationError("authority registry is incomplete")
     versions: dict[int, dict[str, list[str]]] = {}
@@ -198,7 +198,7 @@ def _verify_authority_registry(
     head = db.execute("SELECT current_version FROM authority_head WHERE singleton=1").fetchone()
     if head is None or head["current_version"] != len(versions) or not versions:
         raise VerificationError("authority head does not match version history")
-    return versions, int(head["current_version"]), effective_sequences
+    return versions, int(head["current_version"]), effective_sequences, not partial
 
 
 def verify_ledger(db_path: str | Path) -> dict[str, Any]:
@@ -214,7 +214,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
         if meta is None or meta["canon_version"] != CANON_VERSION:
             raise VerificationError("missing metadata or unsupported Canon version")
-        versions, head_version, effective_sequences = _verify_authority_registry(db)
+        versions, head_version, effective_sequences, authority_records_complete = _verify_authority_registry(db)
         authority_timeline_complete = bool(versions) and all(
             value is not None for value in effective_sequences.values()
         )
@@ -222,7 +222,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
         has_authority = {"authority_version", "authority_hash"} <= event_columns
         expected_seq, previous_hash, state = 1, ZERO_HASH, INITIAL_STATE
         seen_ids: set[str] = set()
-        partial = False
+        partial = not authority_records_complete
         for row in db.execute("SELECT * FROM events ORDER BY seq"):
             if row["seq"] != expected_seq or row["prev_hash"] != previous_hash:
                 raise VerificationError("ledger sequence or predecessor mismatch")
