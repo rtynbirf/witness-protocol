@@ -327,5 +327,104 @@ class IndependentVerifierTests(unittest.TestCase):
             verify_ledger(self.db)
 
 
+    def test_authority_record_hash_chain_rejects_missing_intermediate_anchor(self):
+        transition(self.db, event_id="before-record-gap", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+            }
+        })
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "observer": ["read_only"],
+            }
+        })
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET record_hash=NULL WHERE version=2"
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(
+            VerificationError, "authority record hash chain has a gap"
+        ):
+            verify_ledger(self.db)
+
+    def test_legacy_unanchored_prefix_can_continue_as_partial_with_new_hash_chain(self):
+        transition(self.db, event_id="legacy-prefix-event", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        conn = sqlite3.connect(self.db)
+        # Simulate a pre-integrity registry: the historical row has no trusted anchor.
+        conn.execute(
+            "UPDATE authority_versions SET record_hash=NULL, previous_record_hash=NULL "
+            "WHERE version=1"
+        )
+        conn.commit()
+        conn.close()
+
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "observer": ["read_only"],
+            }
+        })
+        result = verify_ledger(self.db)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["status"], "PARTIAL")
+
+        conn = sqlite3.connect(self.db)
+        legacy_hash, new_hash, new_previous = conn.execute(
+            "SELECT "
+            "(SELECT record_hash FROM authority_versions WHERE version=1), "
+            "(SELECT record_hash FROM authority_versions WHERE version=2), "
+            "(SELECT previous_record_hash FROM authority_versions WHERE version=2)"
+        ).fetchone()
+        conn.close()
+        self.assertIsNone(legacy_hash)
+        self.assertIsNotNone(new_hash)
+        self.assertIsNone(new_previous)
+
+    def test_internal_hash_chain_cannot_detect_a_fully_rewritten_registry(self):
+        # This is an explicit trust-boundary test, not an accepted security guarantee:
+        # anyone able to rewrite the whole database and recompute every hash can replace
+        # the internally consistent history unless an external anchor/signature exists.
+        self.authority.write_text(json.dumps({
+            "version": 1,
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "backup-admin": ["manage_authority"],
+            },
+        }), encoding="utf-8")
+        transition(self.db, event_id="before-full-rewrite", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "backup-admin": ["manage_authority"],
+                "observer": ["read_only"],
+            }
+        })
+
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET created_by='backup-admin', "
+            "created_at='2099-01-01T00:00:00+00:00' WHERE version=2"
+        )
+        _rehash_authority_records(conn)
+        conn.commit()
+        conn.close()
+
+        result = verify_ledger(self.db)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["status"], "VALID")
+
+
 if __name__ == "__main__":
     unittest.main()
