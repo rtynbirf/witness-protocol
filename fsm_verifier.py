@@ -109,6 +109,13 @@ def _verify_authority_registry(
     has_effective_seq = "effective_seq" in version_columns
     previous_hash = None
     last_effective_seq: int | None = None
+    has_record_hash = "record_hash" in version_columns
+    has_previous_record_hash = "previous_record_hash" in version_columns
+    if has_record_hash != has_previous_record_hash:
+        raise VerificationError("authority record integrity schema is incomplete")
+    record_integrity_started = False
+    previous_record_hash: str | None = None
+    partial = not (has_record_hash and has_previous_record_hash)
     expected = 1
     for row in db.execute("SELECT * FROM authority_versions ORDER BY version"):
         if row["version"] != expected:
@@ -135,6 +142,37 @@ def _verify_authority_registry(
             raise VerificationError("historical authority policy hash mismatch")
         if row["previous_hash"] != previous_hash:
             raise VerificationError("authority version predecessor hash mismatch")
+        if has_record_hash and has_previous_record_hash:
+            record_hash = row["record_hash"]
+            stored_previous_record_hash = row["previous_record_hash"]
+            if record_hash is None:
+                if record_integrity_started:
+                    raise VerificationError("authority record hash chain has a gap")
+                partial = True
+            else:
+                if stored_previous_record_hash != previous_record_hash:
+                    raise VerificationError("authority record predecessor hash mismatch")
+                effective_value = (
+                    int(row["effective_seq"])
+                    if has_effective_seq and row["effective_seq"] is not None else None
+                )
+                record_body = {
+                    "version": int(row["version"]),
+                    "policy_json": row["policy_json"],
+                    "policy_hash": row["policy_hash"],
+                    "previous_hash": row["previous_hash"],
+                    "created_by": row["created_by"],
+                    "created_at": row["created_at"],
+                    "effective_seq": effective_value,
+                    "previous_record_hash": stored_previous_record_hash,
+                }
+                calculated_record_hash = hashlib.sha256(
+                    _canonical(record_body).encode("utf-8")
+                ).hexdigest()
+                if calculated_record_hash != record_hash:
+                    raise VerificationError("authority record hash mismatch")
+                previous_record_hash = record_hash
+                record_integrity_started = True
         creator = row["created_by"]
         if not isinstance(creator, str) or not creator:
             raise VerificationError("authority version has an invalid creator")
