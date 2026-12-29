@@ -132,8 +132,10 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         conn.close()
 
         result = independent_verify(self.db)
-        # Timeline incomplete for legacy rows → PARTIAL is honest, not silent VALID.
-        self.assertIn(result.get("status"), ("VALID", "PARTIAL", None))
+        # The legacy activation boundary is unknowable; verification must remain PARTIAL.
+        self.assertEqual(result.get("status"), "PARTIAL")
+        self.assertTrue(result.get("valid"))
+        self.assertFalse(result.get("authority_timeline_complete"))
         if "authority_timeline_complete" in result:
             self.assertFalse(result["authority_timeline_complete"])
 
@@ -299,11 +301,12 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         t1.join(timeout=30)
         t2.join(timeout=30)
 
-        # Ledger must remain independently verifiable either way.
+        # This scenario starts from a fully known timeline; either serialization
+        # order must preserve a complete, independently VALID history.
         verified = independent_verify(self.db)
-        self.assertIn(verified.get("status"), ("VALID", "PARTIAL", None))
-        if "valid" in verified:
-            self.assertTrue(verified["valid"])
+        self.assertTrue(verified["valid"])
+        self.assertEqual(verified["status"], "VALID")
+        self.assertTrue(verified["authority_timeline_complete"])
 
         # After both complete, further execute_transition must honour final policy.
         # If revoke won last, transition is forbidden; if transition won last, one more
