@@ -108,6 +108,7 @@ def _verify_authority_registry(
     version_columns = {r["name"] for r in db.execute("PRAGMA table_info(authority_versions)")}
     has_effective_seq = "effective_seq" in version_columns
     previous_hash = None
+    last_effective_seq: int | None = None
     expected = 1
     for row in db.execute("SELECT * FROM authority_versions ORDER BY version"):
         if row["version"] != expected:
@@ -144,9 +145,16 @@ def _verify_authority_registry(
                     "authority version creator lacked manage_authority in the previous policy"
                 )
         versions[int(row["version"])] = normalized
-        effective_sequences[int(row["version"])] = (
+        effective_seq = (
             int(row["effective_seq"]) if has_effective_seq and row["effective_seq"] is not None else None
         )
+        if effective_seq is not None:
+            if effective_seq < 1:
+                raise VerificationError("authority activation sequence must be positive")
+            if last_effective_seq is not None and effective_seq < last_effective_seq:
+                raise VerificationError("authority activation sequence is not monotonic")
+            last_effective_seq = effective_seq
+        effective_sequences[int(row["version"])] = effective_seq
         previous_hash = digest
         expected += 1
     head = db.execute("SELECT current_version FROM authority_head WHERE singleton=1").fetchone()
