@@ -248,5 +248,54 @@ class IndependentVerifierTests(unittest.TestCase):
         self.assertEqual(result["seq"], 1)
 
 
+    def test_authority_record_created_at_tampering_is_rejected(self):
+        transition(self.db, event_id="before-created-at-tamper", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "observer": ["read_only"],
+            }
+        })
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET created_at=? WHERE version=2",
+            ("2099-01-01T00:00:00+00:00",),
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(VerificationError, "authority record hash mismatch"):
+            verify_ledger(self.db)
+
+    def test_authority_record_rejects_creator_swap_between_authorized_admins(self):
+        self.authority.write_text(json.dumps({
+            "version": 1,
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "backup-admin": ["manage_authority"],
+            },
+        }), encoding="utf-8")
+        transition(self.db, event_id="before-creator-swap", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "backup-admin": ["manage_authority"],
+                "observer": ["read_only"],
+            }
+        })
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET created_by='backup-admin' WHERE version=2"
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(VerificationError, "authority record hash mismatch"):
+            verify_ledger(self.db)
+
+
 if __name__ == "__main__":
     unittest.main()
