@@ -90,13 +90,13 @@ class SignedAuthorityTests(unittest.TestCase):
         changed = copy.deepcopy(self.envelope)
         changed["created_by"] = "attacker"
         with self.assertRaisesRegex(AuthoritySignatureError, "identity does not match"):
-            verify_signed_authority(changed, self.roots)
+            verify_signed_authority(changed, self.roots, expected_previous_hash=None)
 
     def test_actor_public_key_substitution_is_rejected(self):
         changed = copy.deepcopy(self.envelope)
         changed["certificate"]["public_key"] = public_b64(Ed25519PrivateKey.generate())
         with self.assertRaises(AuthoritySignatureError):
-            verify_signed_authority(changed, self.roots)
+            verify_signed_authority(changed, self.roots, expected_previous_hash=None)
 
     def test_untrusted_root_is_rejected(self):
         with self.assertRaisesRegex(AuthoritySignatureError, "not externally trusted"):
@@ -106,7 +106,7 @@ class SignedAuthorityTests(unittest.TestCase):
         changed = copy.deepcopy(self.envelope)
         changed["certificate"]["actor"] = "attacker"
         with self.assertRaisesRegex(AuthoritySignatureError, "identity does not match"):
-            verify_signed_authority(changed, self.roots)
+            verify_signed_authority(changed, self.roots, expected_previous_hash=None)
 
     def test_predecessor_binding_is_mandatory(self):
         with self.assertRaises(TypeError):
