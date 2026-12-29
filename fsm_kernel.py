@@ -229,3 +229,221 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
         raise KernelError("ledger schema or contents are invalid") from exc
     finally:
         db.close()
+
+
+# Transactional Authority Registry (TAR)
+# The manifest is read only for the one-time bootstrap of a new registry.
+def _validate_policy(policy: Any) -> dict[str, list[str]]:
+    if not isinstance(policy, dict) or set(policy) != {"version", "actors"}:
+        raise KernelError("authority policy has an invalid shape")
+    if policy["version"] != 1 or not isinstance(policy["actors"], dict):
+        raise KernelError("unsupported authority policy")
+    actors: dict[str, list[str]] = {}
+    for actor, caps in policy["actors"].items():
+        if (not isinstance(actor, str) or not actor or
+                not isinstance(caps, list) or
+                any(not isinstance(c, str) or not c for c in caps) or
+                len(caps) != len(set(caps))):
+            raise KernelError("invalid authority actor entry")
+        actors[actor] = sorted(caps)
+    return actors
+
+
+def _policy_document(actors: dict[str, list[str]]) -> str:
+    return _canonical({"version": 1, "actors": actors})
+
+
+def _ensure_authority_registry(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS authority_versions (
+        version INTEGER PRIMARY KEY,
+        policy_json TEXT NOT NULL,
+        policy_hash TEXT NOT NULL,
+        previous_hash TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS authority_head (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        current_version INTEGER NOT NULL REFERENCES authority_versions(version)
+    )""")
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(events)")}
+    if "authority_version" not in columns:
+        db.execute("ALTER TABLE events ADD COLUMN authority_version INTEGER")
+    if "authority_hash" not in columns:
+        db.execute("ALTER TABLE events ADD COLUMN authority_hash TEXT")
+    count = db.execute("SELECT COUNT(*) FROM authority_versions").fetchone()[0]
+    if count == 0:
+        # Bootstrap only an empty registry. Existing ledger rows deliberately
+        # remain unbound; today's policy is never backdated onto old events.
+        actors = _load_authority()
+        doc = _policy_document(actors)
+        digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
+        db.execute(
+            "INSERT INTO authority_versions VALUES (1,?,?,?,?,?)",
+            (doc, digest, None, "bootstrap", __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc).isoformat()),
+        )
+        db.execute("INSERT INTO authority_head VALUES (1,1)")
+    head = db.execute("SELECT current_version FROM authority_head WHERE singleton=1").fetchone()
+    if head is None:
+        raise KernelError("authority head is missing")
+    row = db.execute("SELECT 1 FROM authority_versions WHERE version=?",
+                     (head["current_version"],)).fetchone()
+    if row is None:
+        raise KernelError("authority head references a missing version")
+
+
+# Wrap the original connection initializer so schema migration/bootstrap is
+# performed under the same SQLite writer lock as transitions and administration.
+_connect_without_registry = _connect
+def _connect(path: str | Path) -> sqlite3.Connection:
+    db = _connect_without_registry(path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        _ensure_authority_registry(db)
+        db.execute("COMMIT")
+        return db
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        db.close()
+        raise
+
+
+def _current_policy(db: sqlite3.Connection) -> tuple[int, str, dict[str, list[str]]]:
+    head = db.execute(
+        "SELECT current_version FROM authority_head WHERE singleton=1"
+    ).fetchone()
+    if head is None:
+        raise KernelError("authority head is missing")
+    row = db.execute(
+        "SELECT policy_json, policy_hash FROM authority_versions WHERE version=?",
+        (head["current_version"],),
+    ).fetchone()
+    if row is None:
+        raise KernelError("current authority version is missing")
+    try:
+        doc = json.loads(row["policy_json"])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise KernelError("current authority policy is invalid") from exc
+    actors = _validate_policy(doc)
+    canonical = _policy_document(actors)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if canonical != row["policy_json"] or digest != row["policy_hash"]:
+        raise KernelError("current authority policy hash mismatch")
+    return int(head["current_version"]), digest, actors
+
+
+def update_authority(
+    db_path: str | Path, *, actor: str, policy: dict[str, Any]
+) -> dict[str, Any]:
+    """Append a policy version. Requires manage_authority in the current policy."""
+    if not isinstance(actor, str) or not actor:
+        raise KernelError("invalid administrator actor")
+    actors = _validate_policy(policy)
+    doc = _policy_document(actors)
+    digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
+    db = _connect(db_path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        version, _, current = _current_policy(db)
+        if "manage_authority" not in current.get(actor, []):
+            raise KernelError("actor lacks manage_authority authority")
+        previous = db.execute(
+            "SELECT policy_hash FROM authority_versions WHERE version=?", (version,)
+        ).fetchone()["policy_hash"]
+        next_version = version + 1
+        db.execute(
+            "INSERT INTO authority_versions "
+            "(version,policy_json,policy_hash,previous_hash,created_by,created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (next_version, doc, digest, previous, actor,
+             __import__("datetime").datetime.now(
+                 __import__("datetime").timezone.utc).isoformat()),
+        )
+        db.execute("UPDATE authority_head SET current_version=? WHERE singleton=1",
+                   (next_version,))
+        db.execute("COMMIT")
+        return {"authority_version": next_version, "authority_hash": digest}
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+
+def transition(
+    db_path: str | Path, *, event_id: str, actor: str,
+    proof_sha256: str, facts: dict[str, bool],
+) -> dict[str, Any]:
+    """Apply a transition using the authority snapshot locked in this transaction."""
+    if not isinstance(event_id, str) or not event_id or len(event_id) > 200:
+        raise KernelError("invalid event_id")
+    if not isinstance(actor, str) or not actor:
+        raise KernelError("invalid actor")
+    if not isinstance(proof_sha256, str) or not _HASH.fullmatch(proof_sha256):
+        raise KernelError("proof_sha256 must be a lowercase SHA-256 digest")
+    if not isinstance(facts, dict):
+        raise KernelError("facts must be an object")
+    db = _connect(db_path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        version, policy_hash, actors = _current_policy(db)
+        if actor not in actors:
+            raise KernelError("unknown actor")
+        if "execute_transition" not in actors[actor]:
+            raise KernelError("actor lacks execute_transition authority")
+        if db.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone():
+            raise KernelError("duplicate event_id")
+        meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
+        current = meta["state"]
+        if current == "DONE":
+            raise KernelError("terminal state cannot accept transitions")
+        result = decide(current, facts)
+        if result["state"] in ("HALT", "QUARANTINE"):
+            raise KernelError("policy rejected transition: " + result["reason"])
+        body = {
+            "seq": meta["seq"] + 1, "event_id": event_id,
+            "prev_hash": meta["head_hash"], "from_state": current,
+            "to_state": result["state"], "actor": actor,
+            "proof_sha256": proof_sha256, "facts": facts,
+            "canon_version": meta["canon_version"],
+            "authority_version": version, "authority_hash": policy_hash,
+        }
+        event_hash = _digest(body)
+        db.execute(
+            """INSERT INTO events
+               (seq,event_id,prev_hash,event_hash,from_state,to_state,actor,
+                proof_sha256,facts_json,canon_version,authority_version,authority_hash)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (body["seq"], event_id, body["prev_hash"], event_hash, current,
+             result["state"], actor, proof_sha256, _canonical(facts),
+             meta["canon_version"], version, policy_hash),
+        )
+        db.execute(
+            "UPDATE kernel_meta SET state=?, seq=?, head_hash=? WHERE singleton=1",
+            (result["state"], body["seq"], event_hash),
+        )
+        db.execute("COMMIT")
+        return {"state": result["state"], "action": result["action"],
+                "seq": body["seq"], "event_hash": event_hash,
+                "authority_version": version, "authority_hash": policy_hash}
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+
+def verify_ledger(db_path: str | Path) -> dict[str, Any]:
+    """Compatibility entry point; the separately implemented verifier owns replay."""
+    from fsm_verifier import VerificationError, verify_ledger as independent_verify
+    try:
+        return independent_verify(db_path)
+    except VerificationError as exc:
+        message = str(exc)
+        if "independent Canon replay" in message:
+            message = "ledger contains a transition forbidden by the Canon"
+        raise KernelError(message) from exc

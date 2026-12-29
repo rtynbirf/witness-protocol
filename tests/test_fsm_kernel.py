@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fsm_kernel import AUTHORITY_FILE, KernelError, transition, verify_ledger
+from fsm_kernel import AUTHORITY_FILE, KernelError, transition, update_authority, verify_ledger
 
 GOOD = {k: True for k in (
     "inventory_complete", "scope_known", "tests_defined", "tests_passed",
@@ -26,6 +26,7 @@ class KernelTests(unittest.TestCase):
             "actors": {
                 "ci-runner": ["execute_transition"],
                 "observer": ["read_only"],
+                "authority-admin": ["manage_authority"],
             },
         }), encoding="utf-8")
         self.authority_patch = patch("fsm_kernel.AUTHORITY_FILE", self.authority)
@@ -88,35 +89,50 @@ class KernelTests(unittest.TestCase):
             self.move("unsafe", dict(GOOD, diff_bounded=False))
         self.assertEqual(verify_ledger(self.db)["seq"], 2)
 
-    def revoke(self):
-        self.authority.write_text('{"version": 1, "actors": {}}', encoding="utf-8")
+    def test_revocation_is_atomic_and_honoured(self):
+        self.move("bootstrap")
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1,
+            "actors": {
+                "ci-runner": ["read_only"],
+                "observer": ["read_only"],
+                "authority-admin": ["manage_authority"],
+            },
+        })
+        with self.assertRaisesRegex(KernelError, "lacks execute_transition"):
+            self.move("after-revocation")
+        self.assertEqual(verify_ledger(self.db)["seq"], 1)
 
-    def test_revocation_while_waiting_for_lock_is_honoured(self):
-        import fsm_kernel
-        real = fsm_kernel._connect
+    def test_policy_change_requires_separate_capability(self):
+        self.move("bootstrap")
+        with self.assertRaisesRegex(KernelError, "lacks manage_authority"):
+            update_authority(self.db, actor="ci-runner", policy={
+                "version": 1, "actors": {"ci-runner": ["execute_transition"]}
+            })
+        self.assertEqual(verify_ledger(self.db)["authority_head"], 1)
 
-        def connect_then_revoke(path):
-            db = real(path)
-            self.revoke()
-            return db
+    def test_two_real_writer_threads_serialize(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        barrier = threading.Barrier(2)
+        def run(event_id):
+            barrier.wait(timeout=5)
+            return self.move(event_id)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(run, ("thread-a", "thread-b")))
+        self.assertEqual(sorted(r["seq"] for r in results), [1, 2])
+        self.assertEqual(verify_ledger(self.db)["seq"], 2)
 
-        with patch("fsm_kernel._connect", connect_then_revoke):
-            with self.assertRaises(KernelError):
-                self.move("late")
-        self.assertEqual(verify_ledger(self.db)["seq"], 0)
-
-    def test_revocation_before_commit_rolls_back(self):
-        from fsm import decide
-
-        def decide_then_revoke(state, facts):
-            self.revoke()
-            return decide(state, facts)
-
-        with patch("fsm_kernel.decide", decide_then_revoke):
-            with self.assertRaises(KernelError):
-                self.move("revoked")
-        self.assertEqual(verify_ledger(self.db)["seq"], 0)
-
+    def test_insert_failure_rolls_back_event_and_state(self):
+        import sqlite3
+        self.move("bootstrap")
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'injected insert failure'); END")
+        conn.commit()
+        conn.close()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.move("must-rollback")
+        self.assertEqual(verify_ledger(self.db)["seq"], 1)
     def test_tampering_is_detected(self):
         self.move("first")
         import sqlite3
@@ -132,13 +148,14 @@ class KernelTests(unittest.TestCase):
         import sqlite3
         conn = sqlite3.connect(self.db)
         row = conn.execute("SELECT seq,event_id,prev_hash,from_state,to_state,actor,"
-                           "proof_sha256,facts_json,canon_version FROM events").fetchone()
-        seq, event_id, prev_hash, from_state, _, actor, proof, facts_json, canon = row
+                           "proof_sha256,facts_json,canon_version,authority_version,authority_hash FROM events").fetchone()
+        seq, event_id, prev_hash, from_state, _, actor, proof, facts_json, canon, authority_version, authority_hash = row
         body = {
             "seq": seq, "event_id": event_id, "prev_hash": prev_hash,
             "from_state": from_state, "to_state": "APPLY", "actor": actor,
             "proof_sha256": proof, "facts": json.loads(facts_json),
-            "canon_version": canon,
+            "canon_version": canon, "authority_version": authority_version,
+            "authority_hash": authority_hash,
         }
         encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":")).encode("utf-8")

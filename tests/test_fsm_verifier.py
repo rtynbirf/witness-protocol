@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fsm import decide
-from fsm_kernel import KernelError, transition
+from fsm_kernel import KernelError, transition, update_authority
 from fsm_verifier import VerificationError, _derive_next_state, verify_ledger
 
 GOOD = {key: True for key in (
@@ -26,7 +26,10 @@ class IndependentVerifierTests(unittest.TestCase):
         self.authority = self.root / "authority.json"
         self.authority.write_text(json.dumps({
             "version": 1,
-            "actors": {"ci-runner": ["execute_transition"]},
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+            },
         }), encoding="utf-8")
         self.authority_patch = patch("fsm_kernel.AUTHORITY_FILE", self.authority)
         self.authority_patch.start()
@@ -74,15 +77,16 @@ class IndependentVerifierTests(unittest.TestCase):
                    proof_sha256=PROOF, facts=GOOD)
         conn = sqlite3.connect(self.db)
         row = conn.execute(
-            "SELECT seq,event_id,prev_hash,from_state,actor,proof_sha256,facts_json,canon_version "
+            "SELECT seq,event_id,prev_hash,from_state,actor,proof_sha256,facts_json,canon_version,authority_version,authority_hash "
             "FROM events"
         ).fetchone()
-        seq, event_id, prev_hash, from_state, actor, proof, facts_json, canon = row
+        seq, event_id, prev_hash, from_state, actor, proof, facts_json, canon, authority_version, authority_hash = row
         body = {
             "seq": seq, "event_id": event_id, "prev_hash": prev_hash,
             "from_state": from_state, "to_state": "DONE", "actor": actor,
             "proof_sha256": proof, "facts": json.loads(facts_json),
-            "canon_version": canon,
+            "canon_version": canon, "authority_version": authority_version,
+            "authority_hash": authority_hash,
         }
         encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":")).encode("utf-8")
@@ -112,6 +116,37 @@ class IndependentVerifierTests(unittest.TestCase):
                 else:
                     self.assertEqual(_derive_next_state(state, facts), expected)
 
+    def test_policy_hash_tampering_is_rejected(self):
+        self.build_valid_ledger()
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE authority_versions SET policy_hash=? WHERE version=1", ("0" * 64,))
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(VerificationError, "policy hash mismatch"):
+            verify_ledger(self.db)
+
+    def test_historical_policy_is_used_after_revocation(self):
+        transition(self.db, event_id="before-revoke", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["read_only"],
+                "authority-admin": ["manage_authority"],
+            }
+        })
+        result = verify_ledger(self.db)
+        self.assertEqual(result["status"], "VALID")
+        self.assertEqual(result["authority_head"], 2)
+
+    def test_missing_historical_version_is_rejected(self):
+        transition(self.db, event_id="bound", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        conn = sqlite3.connect(self.db)
+        conn.execute("DELETE FROM authority_versions WHERE version=1")
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(VerificationError, "version sequence is discontinuous"):
+            verify_ledger(self.db)
     def test_terminal_state_cannot_accept_another_event(self):
         self.build_valid_ledger()
         with self.assertRaises(KernelError):

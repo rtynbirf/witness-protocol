@@ -10,11 +10,21 @@ This repository distinguishes two interfaces:
   event IDs, requires a SHA-256-shaped evidence reference, and records a
   hash-linked event transactionally.
 
+## Transactional Authority Registry
+
+The first database initialization imports `authority.json` exactly once into
+`authority_versions` and creates `authority_head`. Subsequent transitions
+read only the SQLite registry while holding `BEGIN IMMEDIATE`. Policy changes
+must use `update_authority()`, which requires the separate `manage_authority`
+capability and appends a version linked to its predecessor. New events store
+`authority_version` and `authority_hash` in the same transaction. Existing
+events retain NULL bindings and are reported as PARTIAL.
+
 ## Authority boundary
 
 The transition API no longer accepts an authority mapping from its caller.
-The manifest is versioned and validated strictly; malformed or unavailable
-manifests fail closed. This removes the direct API-level privilege-map injection
+The bootstrap manifest is versioned and validated strictly; malformed or unavailable
+manifests fail closed. It is not reread for ordinary transitions after bootstrap. This removes the direct API-level privilege-map injection
 present in the first increment.
 
 **This is not cryptographic actor authentication.** A process able to replace

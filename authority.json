@@ -6,6 +6,9 @@
     ],
     "observer": [
       "read_only"
+    ],
+    "authority-admin": [
+      "manage_authority"
     ]
   }
 }
