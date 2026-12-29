@@ -120,55 +120,6 @@ def _connect_readonly(path: str | Path) -> sqlite3.Connection:
     return db
 
 
-def verify_ledger(db_path: str | Path) -> dict[str, Any]:
-    """Read-only replay of the ledger against the applicable transition law."""
-    db = _connect_readonly(db_path)
-    try:
-        db.execute("BEGIN")  # metadata and events must come from one snapshot
-        meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
-        if meta is None or meta["canon_version"] != _CANON_VERSION:
-            raise KernelError("missing metadata or unsupported Canon version")
-        previous = "0" * 64
-        expected_seq = 1
-        state = _INITIAL_STATE
-        for row in db.execute("SELECT * FROM events ORDER BY seq"):
-            if row["seq"] != expected_seq or row["prev_hash"] != previous:
-                raise KernelError("ledger sequence or predecessor mismatch")
-            if row["canon_version"] != meta["canon_version"]:
-                raise KernelError("event Canon version mismatch")
-            if not isinstance(row["proof_sha256"], str) or not _HASH.fullmatch(row["proof_sha256"]):
-                raise KernelError("invalid evidence digest format in ledger")
-            try:
-                facts = json.loads(row["facts_json"])
-            except (TypeError, json.JSONDecodeError) as exc:
-                raise KernelError("invalid facts JSON in ledger") from exc
-            body = {
-                "seq": row["seq"], "event_id": row["event_id"],
-                "prev_hash": row["prev_hash"], "from_state": row["from_state"],
-                "to_state": row["to_state"], "actor": row["actor"],
-                "proof_sha256": row["proof_sha256"], "facts": facts,
-                "canon_version": row["canon_version"],
-            }
-            if row["from_state"] != state or _digest(body) != row["event_hash"]:
-                raise KernelError("ledger event hash or state continuity mismatch")
-            # Re-evaluate the transition law; a valid hash is not proof of a legal transition.
-            result = decide(state, facts)
-            if result["state"] in ("HALT", "QUARANTINE") or result["state"] != row["to_state"]:
-                raise KernelError("ledger contains a transition forbidden by the Canon")
-            previous = row["event_hash"]
-            state = row["to_state"]
-            expected_seq += 1
-        if (meta["seq"] != expected_seq - 1 or meta["head_hash"] != previous
-                or meta["state"] != state):
-            raise KernelError("materialized state does not match verified ledger")
-        return {"valid": True, "seq": meta["seq"], "state": state,
-                "head_hash": previous, "canon_version": meta["canon_version"]}
-    except sqlite3.Error as exc:
-        raise KernelError("ledger schema or contents are invalid") from exc
-    finally:
-        db.close()
-
-
 # Transactional Authority Registry (TAR)
 # The manifest is read only for the one-time bootstrap of a new registry.
 def _validate_policy(policy: Any) -> dict[str, list[str]]:
