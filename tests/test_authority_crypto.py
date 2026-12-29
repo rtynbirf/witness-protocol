@@ -84,7 +84,7 @@ class SignedAuthorityTests(unittest.TestCase):
         changed = copy.deepcopy(self.envelope)
         changed["signature"] = base64.b64encode(b"x" * 64).decode("ascii")
         with self.assertRaises(AuthoritySignatureError):
-            verify_signed_authority(changed, self.roots)
+            verify_signed_authority(changed, self.roots, expected_previous_hash=None)
 
     def test_creator_substitution_is_rejected(self):
         changed = copy.deepcopy(self.envelope)
@@ -100,7 +100,7 @@ class SignedAuthorityTests(unittest.TestCase):
 
     def test_untrusted_root_is_rejected(self):
         with self.assertRaisesRegex(AuthoritySignatureError, "not externally trusted"):
-            verify_signed_authority(self.envelope, {})
+            verify_signed_authority(self.envelope, {}, expected_previous_hash=None)
 
     def test_root_certificate_tampering_is_rejected(self):
         changed = copy.deepcopy(self.envelope)
