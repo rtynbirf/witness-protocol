@@ -138,6 +138,27 @@ class IndependentVerifierTests(unittest.TestCase):
         self.assertEqual(result["status"], "VALID")
         self.assertEqual(result["authority_head"], 2)
 
+    def test_authority_version_creator_must_be_authorized_by_previous_policy(self):
+        transition(self.db, event_id="before-authority-change", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+            }
+        })
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET created_by='ci-runner' WHERE version=2"
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(
+            VerificationError,
+            "authority version creator lacked manage_authority in the previous policy",
+        ):
+            verify_ledger(self.db)
+
     def test_missing_historical_version_is_rejected(self):
         transition(self.db, event_id="bound", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
