@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - ".github/workflows/evidence-authority-gaps.yml"
+      - "scripts/_apply_evidence_gaps.py"
+      - "scripts/_evidence_extra_tests.py"
 permissions:
   contents: write
 jobs:
@@ -12,143 +14,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: fsm-kernel/stateful-ledger-v1
-      - name: Close verifier and migration evidence gaps
-        run: |
-          set -euo pipefail
-          python3 <<'PY'
-          from pathlib import Path
-
-          vpath = Path("fsm_verifier.py")
-          v = vpath.read_text()
-          old = '''        if row["previous_hash"] != previous_hash:
-            raise VerificationError("authority version predecessor hash mismatch")
-        versions[int(row["version"])] = normalized'''
-          new = '''        if row["previous_hash"] != previous_hash:
-            raise VerificationError("authority version predecessor hash mismatch")
-        # Version 1 is bootstrap (no prior policy). Later versions require that
-        # created_by held manage_authority in the immediately previous policy.
-        if expected > 1:
-            created_by = row["created_by"]
-            if not isinstance(created_by, str) or not created_by:
-                raise VerificationError("invalid authority version created_by")
-            prior = versions[expected - 1]
-            if "manage_authority" not in prior.get(created_by, []):
-                raise VerificationError(
-                    "authority version creator lacked manage_authority in prior policy"
-                )
-        versions[int(row["version"])] = normalized'''
-          if "manage_authority in prior policy" in v:
-              print("verifier already patched")
-          elif old not in v:
-              raise SystemExit("verifier pattern missing")
-          else:
-              vpath.write_text(v.replace(old, new))
-              print("verifier patched")
-
-          tpath = Path("tests/test_fsm_migration_concurrency.py")
-          t = tpath.read_text()
-          if "test_legacy_with_existing_events_survives_migration" in t:
-              print("tests already present")
-          else:
-              extra = r'''
-    def test_legacy_with_existing_events_survives_migration(self):
-        """Non-empty pre-effective_seq ledger must migrate without losing history."""
-        conn = sqlite3.connect(self.db)
-        _legacy_schema(conn)
-        facts = json.dumps(GOOD, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        body = {
-            "seq": 1,
-            "event_id": "legacy-seed-1",
-            "prev_hash": "0" * 64,
-            "from_state": "OBSERVE",
-            "to_state": "VALIDATE",
-            "actor": "ci-runner",
-            "proof_sha256": PROOF,
-            "facts": GOOD,
-            "canon_version": "1",
-        }
-        event_hash = hashlib.sha256(
-            json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
-        conn.execute(
-            "INSERT INTO events "
-            "(seq,event_id,prev_hash,event_hash,from_state,to_state,actor,"
-            "proof_sha256,facts_json,canon_version) "
-            "VALUES (1,?,?,?,?,?,?,?,?,?)",
-            ("legacy-seed-1", "0" * 64, event_hash, "OBSERVE", "VALIDATE",
-             "ci-runner", PROOF, facts, "1"),
-        )
-        conn.execute(
-            "UPDATE kernel_meta SET state=?, seq=?, head_hash=? WHERE singleton=1",
-            ("VALIDATE", 1, event_hash),
-        )
-        conn.commit()
-        conn.close()
-
-        self.move("post-legacy-history")
-
-        conn = sqlite3.connect(self.db)
-        seq = conn.execute("SELECT seq FROM kernel_meta WHERE singleton=1").fetchone()[0]
-        n_events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(authority_versions)")}
-        legacy_eff = conn.execute(
-            "SELECT effective_seq FROM authority_versions WHERE version=1"
-        ).fetchone()[0]
-        conn.close()
-        self.assertEqual(seq, 2)
-        self.assertEqual(n_events, 2)
-        self.assertIn("effective_seq", cols)
-        self.assertIsNone(legacy_eff)
-
-        result = independent_verify(self.db)
-        self.assertTrue(result.get("valid"))
-        self.assertEqual(result.get("status"), "PARTIAL")
-        self.assertFalse(result.get("authority_timeline_complete", True))
-
-    def test_authority_creator_must_have_held_manage_authority(self):
-        """Independent verifier rejects a version forged by an unauthorized creator."""
-        self.move("auth-chain-1")
-        update_authority(self.db, actor="authority-admin", policy={
-            "version": 1,
-            "actors": {
-                "ci-runner": ["execute_transition"],
-                "authority-admin": ["manage_authority"],
-            },
-        })
-        conn = sqlite3.connect(self.db)
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT policy_hash FROM authority_versions WHERE version=2"
-        ).fetchone()
-        forged = json.dumps({
-            "version": 1,
-            "actors": {"ci-runner": ["execute_transition"]},
-        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        digest = hashlib.sha256(forged.encode()).hexdigest()
-        conn.execute(
-            "INSERT INTO authority_versions "
-            "(version,policy_json,policy_hash,previous_hash,created_by,created_at,effective_seq) "
-            "VALUES (3,?,?,?,?,?,?)",
-            (forged, digest, row["policy_hash"], "ci-runner",
-             "2099-01-01T00:00:00+00:00", 99),
-        )
-        conn.execute("UPDATE authority_head SET current_version=3 WHERE singleton=1")
-        conn.commit()
-        conn.close()
-
-        with self.assertRaises(VerificationError) as cm:
-            independent_verify(self.db)
-        self.assertIn("manage_authority", str(cm.exception).lower())
-'''
-              marker = "\nif __name__ == \"__main__\":\n"
-              if marker not in t:
-                  raise SystemExit("test marker missing")
-              tpath.write_text(t.replace(marker, extra + marker))
-              print("tests extended")
-
-          compile(vpath.read_text(), "fsm_verifier.py", "exec")
-          compile(tpath.read_text(), "test_fsm_migration_concurrency.py", "exec")
-          PY
+      - name: Apply evidence gap patches
+        run: python3 scripts/_apply_evidence_gaps.py
       - name: Commit
         run: |
           git config user.name "Полимат-Универсум"
@@ -157,9 +24,6 @@ jobs:
           if git diff --cached --quiet; then echo no-change; exit 0; fi
           git commit -m "test: non-empty legacy migration + manage_authority creator chain
 
-Closes evidence gaps from independent audit 2026-12-29:
-- migrate pre-effective_seq ledger that already has events
-- independent verifier rejects forged authority versions whose
-  created_by lacked manage_authority in the prior policy
+Closes evidence gaps from independent audit 2026-12-29.
 Does not claim PROVEN."
           git push
