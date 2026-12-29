@@ -78,7 +78,7 @@ class SignedAuthorityTests(unittest.TestCase):
         changed = copy.deepcopy(self.envelope)
         changed["policy"]["actors"]["ci-runner"] = ["manage_authority"]
         with self.assertRaisesRegex(AuthoritySignatureError, "signature verification failed"):
-            verify_signed_authority(changed, self.roots)
+            verify_signed_authority(changed, self.roots, expected_previous_hash=None)
 
     def test_policy_signature_tampering_is_rejected(self):
         changed = copy.deepcopy(self.envelope)
@@ -107,6 +107,10 @@ class SignedAuthorityTests(unittest.TestCase):
         changed["certificate"]["actor"] = "attacker"
         with self.assertRaisesRegex(AuthoritySignatureError, "identity does not match"):
             verify_signed_authority(changed, self.roots)
+
+    def test_predecessor_binding_is_mandatory(self):
+        with self.assertRaises(TypeError):
+            verify_signed_authority(self.envelope, self.roots)
 
     def test_predecessor_mismatch_is_rejected(self):
         with self.assertRaisesRegex(AuthoritySignatureError, "predecessor mismatch"):
