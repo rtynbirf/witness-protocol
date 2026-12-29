@@ -5,6 +5,10 @@ name: ci
 
 on:
   push:
+    branches:
+      - main
+      - "fsm-kernel/**"
+  pull_request:
     branches: [main]
   workflow_dispatch: {}
 
@@ -12,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci
+  group: ci-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

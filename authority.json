@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "actors": {
+    "ci-runner": [
+      "execute_transition"
+    ],
+    "observer": [
+      "read_only"
+    ],
+    "authority-admin": [
+      "manage_authority"
+    ]
+  }
+}
