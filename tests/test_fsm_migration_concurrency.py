@@ -317,6 +317,90 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         self.assertGreaterEqual(seq, 1)
         self.assertGreaterEqual(head_version, 1)
 
+    def test_multiple_authority_versions_follow_event_sequence_boundaries(self):
+        first = self.move("timeline-v1-event")
+        self.assertEqual(first["seq"], 1)
+        second_policy = update_authority(
+            self.db,
+            actor="authority-admin",
+            policy={
+                "version": 1,
+                "actors": {
+                    "ci-runner": ["execute_transition"],
+                    "authority-admin": ["manage_authority"],
+                    "auditor": ["read_only"],
+                },
+            },
+        )
+        third_policy = update_authority(
+            self.db,
+            actor="authority-admin",
+            policy={
+                "version": 1,
+                "actors": {
+                    "ci-runner": ["execute_transition"],
+                    "authority-admin": ["manage_authority"],
+                    "auditor": ["read_only"],
+                    "release-bot": ["read_only"],
+                },
+            },
+        )
+        second = self.move("timeline-v3-event")
+        self.assertEqual(second["seq"], 2)
+        self.assertEqual(second["authority_version"], 3)
+        self.assertEqual(second_policy["authority_version"], 2)
+        self.assertEqual(third_policy["authority_version"], 3)
+
+        update_authority(
+            self.db,
+            actor="authority-admin",
+            policy={
+                "version": 1,
+                "actors": {
+                    "ci-runner": ["execute_transition"],
+                    "authority-admin": ["manage_authority"],
+                    "auditor": ["read_only"],
+                    "release-bot": ["read_only"],
+                    "observer": ["read_only"],
+                },
+            },
+        )
+        third = self.move("timeline-v4-event")
+        self.assertEqual(third["seq"], 3)
+        self.assertEqual(third["authority_version"], 4)
+
+        verified = independent_verify(self.db)
+        self.assertTrue(verified["valid"])
+        self.assertEqual(verified["status"], "VALID")
+        self.assertTrue(verified["authority_timeline_complete"])
+
+    def test_independent_verifier_rejects_authority_activation_sequence_tampering(self):
+        self.move("activation-tamper-v1")
+        update_authority(
+            self.db,
+            actor="authority-admin",
+            policy={
+                "version": 1,
+                "actors": {
+                    "ci-runner": ["execute_transition"],
+                    "authority-admin": ["manage_authority"],
+                },
+            },
+        )
+        self.move("activation-tamper-v2")
+
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET effective_seq=3 WHERE version=2"
+        )
+        conn.commit()
+        conn.close()
+
+        with self.assertRaisesRegex(
+            VerificationError, "before its effective sequence"
+        ):
+            independent_verify(self.db)
+
     def test_historical_replay_after_policy_change(self):
         self.move("hist-1")
         self.move("hist-2")
