@@ -224,6 +224,15 @@ def _verify_authority_registry(
             raise VerificationError("historical authority policy hash mismatch")
         if row["previous_hash"] != previous_hash:
             raise VerificationError("authority version predecessor hash mismatch")
+        creator = row["created_by"]
+        if not isinstance(creator, str) or not creator:
+            raise VerificationError("authority version has an invalid creator")
+        if expected > 1:
+            previous_policy = versions[expected - 1]
+            if "manage_authority" not in previous_policy.get(creator, []):
+                raise VerificationError(
+                    "authority version creator lacked manage_authority in the previous policy"
+                )
         versions[int(row["version"])] = normalized
         effective_sequences[int(row["version"])] = (
             int(row["effective_seq"]) if has_effective_seq and row["effective_seq"] is not None else None
