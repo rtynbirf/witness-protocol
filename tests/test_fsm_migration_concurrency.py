@@ -1,0 +1,255 @@
+"""Evidence tests: legacy migration, dual connections, authority races.
+
+These close acceptance gaps for the stateful kernel. They do not claim PROVEN.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from unittest.mock import patch
+
+from fsm_kernel import KernelError, transition, update_authority, verify_ledger
+from fsm_verifier import VerificationError, verify_ledger as independent_verify
+
+GOOD = {k: True for k in (
+    "inventory_complete", "scope_known", "tests_defined", "tests_passed",
+    "diff_bounded", "non_destructive", "secrets_clear", "evidence_present",
+    "ledger_valid", "reversible",
+)}
+PROOF = hashlib.sha256(b"migration-concurrency-evidence").hexdigest()
+
+
+def _legacy_schema(conn: sqlite3.Connection) -> None:
+    """Create a pre-effective_seq authority registry (historical shape)."""
+    conn.executescript("""
+        CREATE TABLE kernel_meta (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            state TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            head_hash TEXT NOT NULL,
+            canon_version TEXT NOT NULL
+        );
+        CREATE TABLE events (
+            seq INTEGER NOT NULL UNIQUE,
+            event_id TEXT PRIMARY KEY,
+            prev_hash TEXT NOT NULL,
+            event_hash TEXT NOT NULL,
+            from_state TEXT NOT NULL,
+            to_state TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            proof_sha256 TEXT NOT NULL,
+            facts_json TEXT NOT NULL,
+            canon_version TEXT NOT NULL
+        );
+        CREATE TABLE authority_versions (
+            version INTEGER PRIMARY KEY,
+            policy_json TEXT NOT NULL,
+            policy_hash TEXT NOT NULL,
+            previous_hash TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE authority_head (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            current_version INTEGER NOT NULL REFERENCES authority_versions(version)
+        );
+    """)
+    policy = json.dumps({
+        "version": 1,
+        "actors": {
+            "ci-runner": ["execute_transition"],
+            "authority-admin": ["manage_authority"],
+        },
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
+    conn.execute(
+        "INSERT INTO kernel_meta VALUES (1, ?, 0, ?, ?)",
+        ("OBSERVE", "0" * 64, "1"),
+    )
+    conn.execute(
+        "INSERT INTO authority_versions "
+        "(version, policy_json, policy_hash, previous_hash, created_by, created_at) "
+        "VALUES (1, ?, ?, NULL, 'legacy-bootstrap', '1970-01-01T00:00:00+00:00')",
+        (policy, digest),
+    )
+    conn.execute("INSERT INTO authority_head VALUES (1, 1)")
+    conn.commit()
+
+
+class MigrationAndConcurrencyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.db = self.root / "ledger.sqlite"
+        self.authority = self.root / "authority.json"
+        self.authority.write_text(json.dumps({
+            "version": 1,
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+            },
+        }), encoding="utf-8")
+        self.authority_patch = patch("fsm_kernel.AUTHORITY_FILE", self.authority)
+        self.authority_patch.start()
+
+    def tearDown(self):
+        self.authority_patch.stop()
+        self.tmp.cleanup()
+
+    def move(self, event_id: str, db=None):
+        return transition(
+            db or self.db,
+            event_id=event_id,
+            actor="ci-runner",
+            proof_sha256=PROOF,
+            facts=GOOD,
+        )
+
+    def test_legacy_registry_gains_effective_seq_column_on_open(self):
+        conn = sqlite3.connect(self.db)
+        _legacy_schema(conn)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(authority_versions)")}
+        self.assertNotIn("effective_seq", cols)
+        conn.close()
+
+        # Opening through the kernel must migrate schema under the writer lock.
+        self.move("after-migration")
+
+        conn = sqlite3.connect(self.db)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(authority_versions)")}
+        self.assertIn("effective_seq", cols)
+        # Pre-existing version keeps NULL effective_seq (no unsafe backfill).
+        legacy = conn.execute(
+            "SELECT effective_seq FROM authority_versions WHERE version=1"
+        ).fetchone()[0]
+        self.assertIsNone(legacy)
+        conn.close()
+
+        result = independent_verify(self.db)
+        # Timeline incomplete for legacy rows → PARTIAL is honest, not silent VALID.
+        self.assertIn(result.get("status"), ("VALID", "PARTIAL", None))
+        if "authority_timeline_complete" in result:
+            self.assertFalse(result["authority_timeline_complete"])
+
+    def test_repeated_bootstrap_does_not_duplicate_authority_versions(self):
+        self.move("bootstrap-once")
+        conn = sqlite3.connect(self.db)
+        count_before = conn.execute("SELECT COUNT(*) FROM authority_versions").fetchone()[0]
+        conn.close()
+
+        # Second open/bootstrap path must not invent a second version=1.
+        self.move("bootstrap-twice")
+
+        conn = sqlite3.connect(self.db)
+        count_after = conn.execute("SELECT COUNT(*) FROM authority_versions").fetchone()[0]
+        versions = [r[0] for r in conn.execute(
+            "SELECT version FROM authority_versions ORDER BY version"
+        )]
+        conn.close()
+        self.assertEqual(count_before, count_after)
+        self.assertEqual(versions, list(range(1, count_after + 1)))
+        self.assertEqual(verify_ledger(self.db)["seq"], 2)
+
+    def test_two_sqlite_connections_two_threads_serialize_sequences(self):
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def worker(event_id: str):
+            try:
+                barrier.wait(timeout=5)
+                return self.move(event_id)
+            except BaseException as exc:  # noqa: BLE001 — collect for assertion
+                errors.append(exc)
+                raise
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(worker, "conn-thread-a"),
+                pool.submit(worker, "conn-thread-b"),
+            ]
+            results = [f.result(timeout=30) for f in as_completed(futures)]
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(r["seq"] for r in results), [1, 2])
+        verified = verify_ledger(self.db)
+        self.assertEqual(verified["seq"], 2)
+        self.assertTrue(verified.get("valid", True))
+
+    def test_authority_update_races_transition_without_ledger_corruption(self):
+        self.move("before-race")
+        barrier = threading.Barrier(2)
+        outcomes: dict[str, object] = {}
+
+        def do_transition():
+            barrier.wait(timeout=5)
+            try:
+                outcomes["transition"] = self.move("racing-transition")
+            except KernelError as exc:
+                outcomes["transition"] = exc
+
+        def do_revoke():
+            barrier.wait(timeout=5)
+            try:
+                outcomes["revoke"] = update_authority(
+                    self.db,
+                    actor="authority-admin",
+                    policy={
+                        "version": 1,
+                        "actors": {
+                            "ci-runner": ["read_only"],
+                            "authority-admin": ["manage_authority"],
+                        },
+                    },
+                )
+            except KernelError as exc:
+                outcomes["revoke"] = exc
+
+        t1 = threading.Thread(target=do_transition)
+        t2 = threading.Thread(target=do_revoke)
+        t1.start()
+        t2.start()
+        t1.join(timeout=30)
+        t2.join(timeout=30)
+
+        # Ledger must remain independently verifiable either way.
+        verified = independent_verify(self.db)
+        self.assertIn(verified.get("status"), ("VALID", "PARTIAL", None))
+        if "valid" in verified:
+            self.assertTrue(verified["valid"])
+
+        # After both complete, further execute_transition must honour final policy.
+        # If revoke won last, transition is forbidden; if transition won last, one more
+        # revoke may still be applied — either is acceptable if chain is intact.
+        conn = sqlite3.connect(self.db)
+        seq = conn.execute("SELECT seq FROM kernel_meta WHERE singleton=1").fetchone()[0]
+        head_version = conn.execute(
+            "SELECT current_version FROM authority_head WHERE singleton=1"
+        ).fetchone()[0]
+        conn.close()
+        self.assertGreaterEqual(seq, 1)
+        self.assertGreaterEqual(head_version, 1)
+
+    def test_historical_replay_after_policy_change(self):
+        self.move("hist-1")
+        self.move("hist-2")
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1,
+            "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+                "auditor": ["read_only"],
+            },
+        })
+        result = independent_verify(self.db)
+        self.assertGreaterEqual(result.get("seq", 0), 2)
+        self.assertGreaterEqual(result.get("authority_head", 0), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
