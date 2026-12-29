@@ -147,6 +147,48 @@ class IndependentVerifierTests(unittest.TestCase):
         conn.close()
         with self.assertRaisesRegex(VerificationError, "version sequence is discontinuous"):
             verify_ledger(self.db)
+    def test_future_authority_version_cannot_authorize_past_event(self):
+        transition(self.db, event_id="before-policy-change", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        update_authority(self.db, actor="authority-admin", policy={
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+            }
+        })
+        conn = sqlite3.connect(self.db)
+        row = conn.execute(
+            "SELECT seq,event_id,prev_hash,from_state,to_state,actor,proof_sha256,"
+            "facts_json,canon_version,authority_version,authority_hash FROM events"
+        ).fetchone()
+        (seq,event_id,prev_hash,from_state,to_state,actor,proof,facts_json,canon,
+         _old_version,_old_hash) = row
+        policy_hash = conn.execute(
+            "SELECT policy_hash FROM authority_versions WHERE version=2"
+        ).fetchone()[0]
+        body = {
+            "seq": seq, "event_id": event_id, "prev_hash": prev_hash,
+            "from_state": from_state, "to_state": to_state, "actor": actor,
+            "proof_sha256": proof, "facts": json.loads(facts_json),
+            "canon_version": canon, "authority_version": 2,
+            "authority_hash": policy_hash,
+        }
+        encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        forged_hash = hashlib.sha256(encoded).hexdigest()
+        conn.execute(
+            "UPDATE events SET authority_version=2, authority_hash=?, event_hash=?",
+            (policy_hash, forged_hash),
+        )
+        conn.execute("UPDATE kernel_meta SET head_hash=? WHERE singleton=1",
+                     (forged_hash,))
+        conn.commit()
+        conn.close()
+        with self.assertRaisesRegex(
+            VerificationError, "before its effective sequence"
+        ):
+            verify_ledger(self.db)
+
     def test_terminal_state_cannot_accept_another_event(self):
         self.build_valid_ledger()
         with self.assertRaises(KernelError):

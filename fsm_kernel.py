@@ -260,12 +260,18 @@ def _ensure_authority_registry(db: sqlite3.Connection) -> None:
         policy_hash TEXT NOT NULL,
         previous_hash TEXT,
         created_by TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        effective_seq INTEGER
     )""")
     db.execute("""CREATE TABLE IF NOT EXISTS authority_head (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1),
         current_version INTEGER NOT NULL REFERENCES authority_versions(version)
     )""")
+    version_columns = {row["name"] for row in db.execute("PRAGMA table_info(authority_versions)")}
+    if "effective_seq" not in version_columns:
+        # Historical activation order cannot be inferred safely; keep NULL and
+        # let the independent verifier report PARTIAL for those old versions.
+        db.execute("ALTER TABLE authority_versions ADD COLUMN effective_seq INTEGER")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(events)")}
     if "authority_version" not in columns:
         db.execute("ALTER TABLE events ADD COLUMN authority_version INTEGER")
@@ -278,10 +284,15 @@ def _ensure_authority_registry(db: sqlite3.Connection) -> None:
         actors = _load_authority()
         doc = _policy_document(actors)
         digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
+        next_seq = db.execute(
+            "SELECT seq FROM kernel_meta WHERE singleton=1"
+        ).fetchone()["seq"] + 1
         db.execute(
-            "INSERT INTO authority_versions VALUES (1,?,?,?,?,?)",
+            "INSERT INTO authority_versions "
+            "(version,policy_json,policy_hash,previous_hash,created_by,created_at,effective_seq) "
+            "VALUES (1,?,?,?,?,?,?)",
             (doc, digest, None, "bootstrap", __import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc).isoformat()),
+                __import__("datetime").timezone.utc).isoformat(), next_seq),
         )
         db.execute("INSERT INTO authority_head VALUES (1,1)")
     head = db.execute("SELECT current_version FROM authority_head WHERE singleton=1").fetchone()
@@ -353,13 +364,16 @@ def update_authority(
             "SELECT policy_hash FROM authority_versions WHERE version=?", (version,)
         ).fetchone()["policy_hash"]
         next_version = version + 1
+        effective_seq = db.execute(
+            "SELECT seq FROM kernel_meta WHERE singleton=1"
+        ).fetchone()["seq"] + 1
         db.execute(
             "INSERT INTO authority_versions "
-            "(version,policy_json,policy_hash,previous_hash,created_by,created_at) "
-            "VALUES (?,?,?,?,?,?)",
+            "(version,policy_json,policy_hash,previous_hash,created_by,created_at,effective_seq) "
+            "VALUES (?,?,?,?,?,?,?)",
             (next_version, doc, digest, previous, actor,
              __import__("datetime").datetime.now(
-                 __import__("datetime").timezone.utc).isoformat()),
+                 __import__("datetime").timezone.utc).isoformat(), effective_seq),
         )
         db.execute("UPDATE authority_head SET current_version=? WHERE singleton=1",
                    (next_version,))

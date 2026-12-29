@@ -181,17 +181,22 @@ def _canonical_policy(actors: dict[str, list[str]]) -> str:
                       sort_keys=True, separators=(",", ":"))
 
 
-def _verify_authority_registry(db: sqlite3.Connection) -> tuple[dict[int, dict[str, list[str]]], int]:
+def _verify_authority_registry(
+    db: sqlite3.Connection,
+) -> tuple[dict[int, dict[str, list[str]]], int, dict[int, int | None]]:
     tables = {r["name"] for r in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
     has_versions = "authority_versions" in tables
     has_head = "authority_head" in tables
     if not has_versions and not has_head:
         # Legacy ledger predating the registry: replay remains useful, but authority is UNKNOWN.
-        return {}, 0
+        return {}, 0, {}
     if has_versions != has_head:
         raise VerificationError("authority registry is incomplete")
     versions: dict[int, dict[str, list[str]]] = {}
+    effective_sequences: dict[int, int | None] = {}
+    version_columns = {r["name"] for r in db.execute("PRAGMA table_info(authority_versions)")}
+    has_effective_seq = "effective_seq" in version_columns
     previous_hash = None
     expected = 1
     for row in db.execute("SELECT * FROM authority_versions ORDER BY version"):
@@ -220,12 +225,15 @@ def _verify_authority_registry(db: sqlite3.Connection) -> tuple[dict[int, dict[s
         if row["previous_hash"] != previous_hash:
             raise VerificationError("authority version predecessor hash mismatch")
         versions[int(row["version"])] = normalized
+        effective_sequences[int(row["version"])] = (
+            int(row["effective_seq"]) if has_effective_seq and row["effective_seq"] is not None else None
+        )
         previous_hash = digest
         expected += 1
     head = db.execute("SELECT current_version FROM authority_head WHERE singleton=1").fetchone()
     if head is None or head["current_version"] != len(versions) or not versions:
         raise VerificationError("authority head does not match version history")
-    return versions, int(head["current_version"])
+    return versions, int(head["current_version"]), effective_sequences
 
 
 def verify_ledger(db_path: str | Path) -> dict[str, Any]:
@@ -241,7 +249,10 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
         meta = db.execute("SELECT * FROM kernel_meta WHERE singleton=1").fetchone()
         if meta is None or meta["canon_version"] != CANON_VERSION:
             raise VerificationError("missing metadata or unsupported Canon version")
-        versions, head_version = _verify_authority_registry(db)
+        versions, head_version, effective_sequences = _verify_authority_registry(db)
+        authority_timeline_complete = bool(versions) and all(
+            value is not None for value in effective_sequences.values()
+        )
         event_columns = {r["name"] for r in db.execute("PRAGMA table_info(events)")}
         has_authority = {"authority_version", "authority_hash"} <= event_columns
         expected_seq, previous_hash, state = 1, ZERO_HASH, INITIAL_STATE
@@ -281,9 +292,24 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
                 elif av is None or ah is None:
                     raise VerificationError("incomplete event authority binding")
                 else:
-                    policy = versions.get(int(av))
+                    event_version = int(av)
+                    policy = versions.get(event_version)
                     if policy is None:
                         raise VerificationError("event references missing authority version")
+                    activation = effective_sequences.get(event_version)
+                    if activation is None:
+                        partial = True
+                    elif row["seq"] < activation:
+                        raise VerificationError("event references an authority version before its effective sequence")
+                    if authority_timeline_complete:
+                        active_versions = [
+                            version for version, effective in effective_sequences.items()
+                            if effective is not None and effective <= row["seq"]
+                        ]
+                        if not active_versions or event_version != max(active_versions):
+                            raise VerificationError("event does not reference the authority version effective at its sequence")
+                    else:
+                        partial = True
                     canonical = _canonical_policy(policy)
                     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
                     if digest != ah:
@@ -311,6 +337,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
             "seq": actual_seq, "state": state, "head_hash": previous_hash,
             "canon_version": CANON_VERSION,
             "authority_head": head_version,
+            "authority_timeline_complete": authority_timeline_complete,
             "verifier": "independent-fsm-verifier-v1",
         }
     except sqlite3.Error as exc:

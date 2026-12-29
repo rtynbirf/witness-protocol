@@ -86,3 +86,15 @@ truth of external evidence, or protect a local database against an attacker
 who can replace both the ledger and the verifier code. Those require separate
 trust anchors and external checkpoints. A valid local replay is therefore not
 a `PROVEN` account-wide health claim.
+
+
+## Authority activation order
+
+Each newly created authority version records `effective_seq`, the first
+ledger sequence at which that policy may authorize an event. Policy updates
+and transitions serialize under the same SQLite writer lock, so the verifier
+can independently require each event to reference the highest policy version
+effective at that sequence. A legacy registry migrated without this field is
+not backfilled from wall-clock timestamps: its historical activation order
+cannot be reconstructed safely and verification remains PARTIAL until an
+external checkpoint or explicit migration evidence resolves that boundary.
