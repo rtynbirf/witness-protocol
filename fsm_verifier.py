@@ -15,6 +15,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from authority_crypto import AuthoritySignatureError, verify_signed_authority
+
 INITIAL_STATE = "OBSERVE"
 CANON_VERSION = "1"
 ZERO_HASH = "0" * 64
@@ -137,7 +139,14 @@ def _verify_authority_registry(
         creator = row["created_by"]
         if not isinstance(creator, str) or not creator:
             raise VerificationError("authority version has an invalid creator")
-        if expected > 1:
+        envelope_present = (
+            "envelope_json" in version_columns and row["envelope_json"] is not None
+        )
+        if expected > 1 and not envelope_present:
+            # Unsigned rows require manage_authority membership in the previous
+            # policy. Signed rows are instead authorized by a root-certified
+            # signature, verified by _verify_signed_envelopes when roots are
+            # supplied, and reported as ROOTS_NOT_SUPPLIED when they are not.
             previous_policy = versions[expected - 1]
             if "manage_authority" not in previous_policy.get(creator, []):
                 raise VerificationError(
@@ -155,8 +164,86 @@ def _verify_authority_registry(
     return versions, int(head["current_version"]), effective_sequences
 
 
-def verify_ledger(db_path: str | Path) -> dict[str, Any]:
-    """Independently replay Canon and historical authority snapshots read-only."""
+def _verify_signed_envelopes(
+    db: sqlite3.Connection, trusted_roots: Any
+) -> dict[str, Any]:
+    """Verify stored signed authority envelopes; report unsigned history honestly.
+
+    authority_crypto is the shared cryptographic primitive, not the kernel:
+    importing it does not compromise independent Canon replay. No trust root is
+    ever read from the database or from an envelope itself.
+    """
+    tables = {r["name"] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "authority_versions" not in tables:
+        return {"status": "UNSIGNED_HISTORY", "signed_versions": 0,
+                "unsigned_versions": 0}
+    version_columns = {r["name"] for r in db.execute(
+        "PRAGMA table_info(authority_versions)")}
+    if "envelope_json" not in version_columns:
+        return {"status": "UNSIGNED_HISTORY", "signed_versions": 0,
+                "unsigned_versions": 0}
+    signed = unsigned = 0
+    for row in db.execute(
+        "SELECT version, policy_json, policy_hash, previous_hash, envelope_json "
+        "FROM authority_versions ORDER BY version"
+    ):
+        if row["envelope_json"] is None:
+            unsigned += 1
+            continue
+        try:
+            envelope = json.loads(row["envelope_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise VerificationError(
+                "stored signed authority envelope is not valid JSON") from exc
+        if trusted_roots is None:
+            signed += 1
+            continue
+        try:
+            verdict = verify_signed_authority(
+                envelope, trusted_roots,
+                expected_previous_hash=row["previous_hash"],
+            )
+        except AuthoritySignatureError as exc:
+            raise VerificationError(
+                "signed authority version %s failed verification: %s"
+                % (row["version"], exc)) from exc
+        try:
+            policy = envelope["policy"]
+            canonical = json.dumps(
+                policy, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"))
+            if (canonical != row["policy_json"]
+                    or verdict["policy_hash"] != row["policy_hash"]):
+                raise VerificationError(
+                    "signed authority version %s policy does not match its "
+                    "stored binding" % row["version"])
+        except (TypeError, KeyError) as exc:
+            raise VerificationError(
+                "signed authority version %s envelope is malformed"
+                % row["version"]) from exc
+        signed += 1
+    if signed == 0:
+        status = "UNSIGNED_HISTORY"
+    elif trusted_roots is None:
+        status = "ROOTS_NOT_SUPPLIED"
+    else:
+        status = "SIGNED_CHAIN_VALID"
+    return {
+        "status": status, "signed_versions": signed,
+        "unsigned_versions": unsigned,
+    }
+
+
+def verify_ledger(
+    db_path: str | Path, *, trusted_roots: Any = None
+) -> dict[str, Any]:
+    """Independently replay Canon and historical authority snapshots read-only.
+
+    trusted_roots, when supplied, additionally verifies stored signed authority
+    envelopes against operator-pinned Ed25519 roots. Roots never come from the
+    repository, database, or envelopes themselves.
+    """
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     try:
         db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
@@ -169,6 +256,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
         if meta is None or meta["canon_version"] != CANON_VERSION:
             raise VerificationError("missing metadata or unsupported Canon version")
         versions, head_version, effective_sequences = _verify_authority_registry(db)
+        signature_report = _verify_signed_envelopes(db, trusted_roots)
         authority_timeline_complete = bool(versions) and all(
             value is not None for value in effective_sequences.values()
         )
@@ -257,6 +345,7 @@ def verify_ledger(db_path: str | Path) -> dict[str, Any]:
             "canon_version": CANON_VERSION,
             "authority_head": head_version,
             "authority_timeline_complete": authority_timeline_complete,
+            "authority_signatures": signature_report,
             "verifier": "independent-fsm-verifier-v1",
         }
     except sqlite3.Error as exc:
