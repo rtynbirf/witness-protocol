@@ -15,8 +15,10 @@ This repository distinguishes two interfaces:
 The first database initialization imports `authority.json` exactly once into
 `authority_versions` and creates `authority_head`. Subsequent transitions
 read only the SQLite registry while holding `BEGIN IMMEDIATE`. Policy changes
-must use `update_authority()`, which requires the separate `manage_authority`
-capability and appends a version linked to its predecessor. New events store
+must use `update_authority_signed()`: the legacy unsigned `update_authority()`
+entry point now fails closed. A signed update is verified against an
+operator-supplied trust-root mapping and must bind the exact current policy
+hash before the transaction appends its version and envelope. New events store
 `authority_version` and `authority_hash` in the same transaction. Existing
 events retain NULL bindings and are reported as PARTIAL.
 
@@ -98,3 +100,28 @@ effective at that sequence. A legacy registry migrated without this field is
 not backfilled from wall-clock timestamps: its historical activation order
 cannot be reconstructed safely and verification remains PARTIAL until an
 external checkpoint or explicit migration evidence resolves that boundary.
+
+
+## Cryptographic authority status
+
+`update_authority_signed(db_path, envelope, trusted_roots)` verifies the
+actor certificate and policy signature before writing. The trusted-root mapping
+must be provisioned and supplied by the operator; it is never read from the
+repository, SQLite database, or signed envelope. No production trust root is
+embedded in this repository.
+
+The independent verifier distinguishes structural replay from cryptographic
+authority trust:
+
+- `SIGNED_CHAIN_VALID`: every authority version is signed and verified with
+  the supplied external roots.
+- `PARTIAL_UNSIGNED_HISTORY`: at least one version is unsigned, even when
+  later signed versions verify.
+- `ROOTS_NOT_SUPPLIED`: signed envelopes exist but the verifier was not given
+  the operator's root mapping.
+- `UNSIGNED_HISTORY`: no signed authority version exists.
+
+The top-level ledger status is `PARTIAL` unless the complete authority history
+is cryptographically verified. The boolean `valid` means structural replay
+succeeded; it does not override the `PARTIAL` trust status. The initial
+bootstrap version remains unsigned and is not retroactively authenticated.
