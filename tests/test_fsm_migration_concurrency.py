@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 from fsm_kernel import KernelError, transition, update_authority, verify_ledger
 from fsm_verifier import VerificationError, verify_ledger as independent_verify
+from authority_test_helpers import make_signed_authority
 
 GOOD = {k: True for k in (
     "inventory_complete", "scope_known", "tests_defined", "tests_passed",
@@ -196,16 +197,18 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
         def do_revoke():
             barrier.wait(timeout=5)
             try:
-                outcomes["revoke"] = update_authority(
-                    self.db,
-                    actor="authority-admin",
-                    policy={
-                        "version": 1,
-                        "actors": {
-                            "ci-runner": ["read_only"],
-                            "authority-admin": ["manage_authority"],
-                        },
+                policy = {
+                    "version": 1,
+                    "actors": {
+                        "ci-runner": ["read_only"],
+                        "authority-admin": ["manage_authority"],
                     },
+                }
+                envelope, roots = make_signed_authority(
+                    self.db, "authority-admin", policy
+                )
+                outcomes["revoke"] = update_authority(
+                    self.db, envelope=envelope, trusted_roots=roots
                 )
             except KernelError as exc:
                 outcomes["revoke"] = exc
@@ -238,14 +241,18 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
     def test_historical_replay_after_policy_change(self):
         self.move("hist-1")
         self.move("hist-2")
-        update_authority(self.db, actor="authority-admin", policy={
+        policy = {
             "version": 1,
             "actors": {
                 "ci-runner": ["execute_transition"],
                 "authority-admin": ["manage_authority"],
                 "auditor": ["read_only"],
             },
-        })
+        }
+        envelope, roots = make_signed_authority(
+            self.db, "authority-admin", policy
+        )
+        update_authority(self.db, envelope=envelope, trusted_roots=roots)
         result = independent_verify(self.db)
         self.assertGreaterEqual(result.get("seq", 0), 2)
         self.assertGreaterEqual(result.get("authority_head", 0), 2)
