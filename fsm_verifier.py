@@ -257,6 +257,9 @@ def verify_ledger(
             raise VerificationError("missing metadata or unsupported Canon version")
         versions, head_version, effective_sequences = _verify_authority_registry(db)
         signature_report = _verify_signed_envelopes(db, trusted_roots)
+        # A structurally valid replay is only PARTIAL until every authority
+        # version has a valid signature and the operator supplies pinned roots.
+        partial = signature_report["status"] != "SIGNED_CHAIN_VALID"
         authority_timeline_complete = bool(versions) and all(
             value is not None for value in effective_sequences.values()
         )
