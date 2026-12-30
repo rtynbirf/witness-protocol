@@ -111,8 +111,10 @@ class SignedRegistryTests(unittest.TestCase):
         report = verify_ledger(self.db, trusted_roots=self.roots)
         self.assertTrue(report["valid"])
         self.assertEqual(report["authority_head"], 2)
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertFalse(report["authority_trust_established"])
         self.assertEqual(report["authority_signatures"]["status"],
-                         "SIGNED_CHAIN_VALID")
+                         "PARTIAL_UNSIGNED_HISTORY")
         self.assertEqual(report["authority_signatures"]["signed_versions"], 1)
         self.assertEqual(report["authority_signatures"]["unsigned_versions"], 1)
 
@@ -154,6 +156,8 @@ class SignedRegistryTests(unittest.TestCase):
     def test_unsigned_history_reported_honestly(self):
         report = verify_ledger(self.db, trusted_roots=self.roots)
         self.assertTrue(report["valid"])
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertFalse(report["authority_trust_established"])
         self.assertEqual(report["authority_signatures"]["status"],
                          "UNSIGNED_HISTORY")
         self.assertEqual(report["authority_signatures"]["signed_versions"], 0)
@@ -165,6 +169,8 @@ class SignedRegistryTests(unittest.TestCase):
             trusted_roots=self.roots)
         report = verify_ledger(self.db)  # корни не переданы
         self.assertTrue(report["valid"])
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertFalse(report["authority_trust_established"])
         self.assertEqual(report["authority_signatures"]["status"],
                          "ROOTS_NOT_SUPPLIED")
         self.assertEqual(report["authority_signatures"]["signed_versions"], 1)
