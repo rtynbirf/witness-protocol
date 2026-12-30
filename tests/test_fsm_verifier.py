@@ -51,6 +51,13 @@ class IndependentVerifierTests(unittest.TestCase):
         self.assertEqual(result["seq"], 6)
         self.assertEqual(result["verifier"], "independent-fsm-verifier-v1")
 
+    def test_unsigned_authority_history_is_partial_without_trusted_signature(self):
+        self.build_valid_ledger()
+        result = verify_ledger(self.db)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(result["authority_signatures"]["status"], "UNSIGNED_HISTORY")
+
     def test_verifier_does_not_import_executor_policy(self):
         self.build_valid_ledger()
         with patch("fsm.decide", side_effect=AssertionError("executor called")):
