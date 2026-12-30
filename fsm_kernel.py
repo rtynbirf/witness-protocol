@@ -303,7 +303,7 @@ def update_authority_signed(
             "INSERT INTO authority_versions "
             "(version,policy_json,policy_hash,previous_hash,created_by,created_at,"
             "effective_seq,envelope_json) VALUES (?,?,?,?,?,?,?,?)",
-            (next_version, doc, digest, current["policy_hash"], verdict["created_by"],
+            (next_version, doc, digest, current_hash, verdict["created_by"],
              __import__("datetime").datetime.now(
                  __import__("datetime").timezone.utc).isoformat(),
              effective_seq, envelope_json),
