@@ -223,12 +223,12 @@ def _verify_signed_envelopes(
                 "signed authority version %s envelope is malformed"
                 % row["version"]) from exc
         signed += 1
-    if unsigned:
-        status = "PARTIAL_UNSIGNED_HISTORY" if signed else "UNSIGNED_HISTORY"
-    elif signed == 0:
+    if signed == 0:
         status = "UNSIGNED_HISTORY"
     elif trusted_roots is None:
         status = "ROOTS_NOT_SUPPLIED"
+    elif unsigned:
+        status = "PARTIAL_UNSIGNED_HISTORY"
     else:
         status = "SIGNED_CHAIN_VALID"
     return {
