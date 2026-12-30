@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fsm_kernel import AUTHORITY_FILE, KernelError, transition, update_authority, verify_ledger
+from authority_test_helpers import make_signed_authority
 
 GOOD = {k: True for k in (
     "inventory_complete", "scope_known", "tests_defined", "tests_passed",
@@ -91,14 +92,16 @@ class KernelTests(unittest.TestCase):
 
     def test_revocation_is_atomic_and_honoured(self):
         self.move("bootstrap")
-        update_authority(self.db, actor="authority-admin", policy={
+        policy = {
             "version": 1,
             "actors": {
                 "ci-runner": ["read_only"],
                 "observer": ["read_only"],
                 "authority-admin": ["manage_authority"],
             },
-        })
+        }
+        envelope, roots = make_signed_authority(self.db, "authority-admin", policy)
+        update_authority(self.db, envelope=envelope, trusted_roots=roots)
         with self.assertRaisesRegex(KernelError, "lacks execute_transition"):
             self.move("after-revocation")
         self.assertEqual(verify_ledger(self.db)["seq"], 1)
@@ -106,9 +109,11 @@ class KernelTests(unittest.TestCase):
     def test_policy_change_requires_separate_capability(self):
         self.move("bootstrap")
         with self.assertRaisesRegex(KernelError, "lacks manage_authority"):
-            update_authority(self.db, actor="ci-runner", policy={
+            policy = {
                 "version": 1, "actors": {"ci-runner": ["execute_transition"]}
-            })
+            }
+            envelope, roots = make_signed_authority(self.db, "ci-runner", policy)
+            update_authority(self.db, envelope=envelope, trusted_roots=roots)
         self.assertEqual(verify_ledger(self.db)["authority_head"], 1)
 
     def test_two_real_writer_threads_serialize(self):
