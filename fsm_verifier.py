@@ -165,7 +165,8 @@ def _verify_authority_registry(
 
 
 def _verify_signed_envelopes(
-    db: sqlite3.Connection, trusted_roots: Any
+    db: sqlite3.Connection, trusted_roots: Any,
+    authority_versions: dict[int, dict[str, list[str]]],
 ) -> dict[str, Any]:
     """Verify stored signed authority envelopes; report unsigned history honestly.
 
@@ -185,7 +186,7 @@ def _verify_signed_envelopes(
                 "unsigned_versions": 0}
     signed = unsigned = 0
     for row in db.execute(
-        "SELECT version, policy_json, policy_hash, previous_hash, envelope_json "
+        "SELECT version, policy_json, policy_hash, previous_hash, created_by, envelope_json "
         "FROM authority_versions ORDER BY version"
     ):
         if row["envelope_json"] is None:
@@ -208,6 +209,17 @@ def _verify_signed_envelopes(
             raise VerificationError(
                 "signed authority version %s failed verification: %s"
                 % (row["version"], exc)) from exc
+        if verdict["created_by"] != row["created_by"]:
+            raise VerificationError(
+                "signed authority version %s creator column does not match its signature"
+                % row["version"])
+        previous_policy = authority_versions.get(int(row["version"]) - 1)
+        if previous_policy is None or "manage_authority" not in previous_policy.get(
+            verdict["created_by"], []
+        ):
+            raise VerificationError(
+                "signed authority version %s creator lacked manage_authority in the previous policy"
+                % row["version"])
         try:
             policy = envelope["policy"]
             canonical = json.dumps(
@@ -227,6 +239,8 @@ def _verify_signed_envelopes(
         status = "UNSIGNED_HISTORY"
     elif trusted_roots is None:
         status = "ROOTS_NOT_SUPPLIED"
+    elif unsigned:
+        status = "PARTIAL_UNSIGNED_HISTORY"
     else:
         status = "SIGNED_CHAIN_VALID"
     return {
@@ -256,7 +270,7 @@ def verify_ledger(
         if meta is None or meta["canon_version"] != CANON_VERSION:
             raise VerificationError("missing metadata or unsupported Canon version")
         versions, head_version, effective_sequences = _verify_authority_registry(db)
-        signature_report = _verify_signed_envelopes(db, trusted_roots)
+        signature_report = _verify_signed_envelopes(db, trusted_roots, versions)
         authority_timeline_complete = bool(versions) and all(
             value is not None for value in effective_sequences.values()
         )
@@ -264,7 +278,7 @@ def verify_ledger(
         has_authority = {"authority_version", "authority_hash"} <= event_columns
         expected_seq, previous_hash, state = 1, ZERO_HASH, INITIAL_STATE
         seen_ids: set[str] = set()
-        partial = False
+        partial = signature_report["status"] != "SIGNED_CHAIN_VALID"
         for row in db.execute("SELECT * FROM events ORDER BY seq"):
             if row["seq"] != expected_seq or row["prev_hash"] != previous_hash:
                 raise VerificationError("ledger sequence or predecessor mismatch")
