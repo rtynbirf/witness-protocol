@@ -135,8 +135,32 @@ class IndependentVerifierTests(unittest.TestCase):
             }
         })
         result = verify_ledger(self.db)
-        self.assertEqual(result["status"], "VALID")
+        self.assertEqual(result["status"], "PARTIAL")
         self.assertEqual(result["authority_head"], 2)
+
+    def test_unsigned_authority_history_is_partial(self):
+        self.build_valid_ledger()
+        result = verify_ledger(self.db)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(result["authority_signatures"]["status"], "UNSIGNED_HISTORY")
+        self.assertGreater(result["authority_signatures"]["unsigned_versions"], 0)
+
+    def test_signed_envelope_without_external_roots_is_partial(self):
+        self.build_valid_ledger()
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "UPDATE authority_versions SET envelope_json=? WHERE version=1",
+            (json.dumps({"unverified": True}),),
+        )
+        conn.commit()
+        conn.close()
+        result = verify_ledger(self.db)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(
+            result["authority_signatures"]["status"], "ROOTS_NOT_SUPPLIED"
+        )
 
     def test_authority_version_creator_must_be_authorized_by_previous_policy(self):
         transition(self.db, event_id="before-authority-change", actor="ci-runner",
