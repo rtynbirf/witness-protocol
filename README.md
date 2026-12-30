@@ -6,17 +6,23 @@
 
 | Параметр | Значение |
 |---|---|
-| Спека | [SPEC.md](SPEC.md) · v0.1 · `witness/1` |
+| Спека | [SPEC.md](SPEC.md) · v0.2 · `witness/1` + внутренняя летопись |
+| Конечный автомат | [FSM.md](FSM.md) · OBSERVE → VALIDATE → PLAN → APPLY → VERIFY → RECORD → DONE |
+| Ядро переходов | [fsm.py](fsm.py) · детерминированная функция, stdlib-only |
 | Схема | [evidence.schema.json](evidence.schema.json) · JSON Schema draft 2020-12 |
 | Верификатор | [verify_witness.py](verify_witness.py) · только stdlib |
-| Свидетельство об издании | [witness/WP-0001.json](witness/WP-0001.json) |
+| Летопись | [ledger.jsonl](ledger.jsonl) · цепь SHA-256 свидетельств |
+| Исполнитель летописи | [ledger.py](ledger.py) · только stdlib |
+| Схема летописи | [ledger.schema.json](ledger.schema.json) |
+| Свидетельства | [WP-0001](witness/WP-0001.json) · [WP-0002](witness/WP-0002.json) |
 | Статус тела | `IMPLEMENTED_NOT_ACCEPTED` — честный красный: издано, приёмка Хозяина впереди |
 
-## Проверка в три команды
+## Проверка
 
 ```bash
 python3 verify_witness.py --selftest
 python3 verify_witness.py witness/ --files
+python3 ledger.py --verify
 python3 -m unittest discover -s tests -v
 ```
 
@@ -26,16 +32,27 @@ python3 -m unittest discover -s tests -v
 такты pentad, `claim→evidence` в lex-domus, вещество-корпус `cycle-212` в genesis.
 Издание — 2026-12-28, агентная сессия по прямому поручению Хозяина.
 
-## Совместимость
+## Летопись Дома
 
-SLSA-аттестации, C2PA-манифесты, W3C PROV/VC, MCP-инструмент `witness.verify`,
-поле `witness.uri` в A2A Agent Card — см. SPEC §5. Одно другого не исключает.
+`ledger.jsonl` связывает свидетельства цепью SHA-256. Каждая запись содержит
+номер, адрес свидетельства, печать его канонического содержимого и печать
+предыдущей записи. Изменение свидетельства, разрыв цепи и повторный ID
+отклоняются локальной проверкой.
+
+```bash
+python3 ledger.py --append witness/WP-NNNN.json  # путь к новому, ещё не внесённому свидетельству
+python3 ledger.py --verify
+python3 -m unittest discover -s tests -v
+```
+
+Механизм работает только с файлами тела и Python stdlib. Никаких внешних
+источников, сетевых запросов, API или адаптеров.
 
 ## Границы (честный красный)
 
-- Протокол не доказывает корректность принимаемых пунктов — только факт машинной проверки.
-- MCP-обёртка и Agent Card — §5 спеки, реализуются приёмкой.
-- Мембранная автоматика (hologram, ноосетка, баннеры) подключается автоматом дома при приёмке.
+- Цепь доказывает целостность записей относительно сохранённого корня, но не истинность утверждений.
+- Полная перепись истории вместе с корнем не обнаруживается одной лишь цепью; история Git остаётся отдельным слоем сохранения.
+- Приёмка Хозяина не подменяется зелёным тестом.
 
 ## Связанные тела
 

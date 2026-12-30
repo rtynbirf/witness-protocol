@@ -5,6 +5,10 @@ name: ci
 
 on:
   push:
+    branches:
+      - main
+      - "fsm-kernel/**"
+  pull_request:
     branches: [main]
   workflow_dispatch: {}
 
@@ -12,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci
+  group: ci-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +29,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install Python dependencies
+        run: python3 -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: "Проверка свидетельств и их артефактов"
+        run: python3 verify_witness.py witness/ --files
+
+      - name: "Проверка внутренней цепи летописи"
+        run: python3 ledger.py --verify
 
       - name: "Тесты (храповик: тесты только добавляются)"
         run: python3 -m unittest discover -s tests -v

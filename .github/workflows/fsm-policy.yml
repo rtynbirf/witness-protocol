@@ -1,0 +1,28 @@
+name: fsm-policy
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: fsm-policy
+  cancel-in-progress: false
+jobs:
+  criteria:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Проверка таблицы состояний и критериев
+        run: python3 tests/test_fsm.py -v
+      - name: Проверка свидетельств и цепи
+        run: |
+          python3 verify_witness.py witness/ --files
+          python3 ledger.py --verify
+      - name: Полный набор регрессии
+        run: python3 -m unittest discover -s tests -v

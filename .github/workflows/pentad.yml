@@ -1,6 +1,7 @@
 name: pentad
 on:
   push:
+    branches: [main]  # бот-коммит в PR-ветку переводил проверки в action_required
     paths-ignore:
       - 'dm/**'
   schedule:
