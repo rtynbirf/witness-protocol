@@ -227,6 +227,8 @@ def _verify_signed_envelopes(
         status = "UNSIGNED_HISTORY"
     elif trusted_roots is None:
         status = "ROOTS_NOT_SUPPLIED"
+    elif unsigned:
+        status = "PARTIAL_UNSIGNED_HISTORY"
     else:
         status = "SIGNED_CHAIN_VALID"
     return {
@@ -264,7 +266,9 @@ def verify_ledger(
         has_authority = {"authority_version", "authority_hash"} <= event_columns
         expected_seq, previous_hash, state = 1, ZERO_HASH, INITIAL_STATE
         seen_ids: set[str] = set()
-        partial = False
+        # A structurally replayable ledger is not cryptographically VALID while
+        # any authority version is unsigned or operator trust roots are absent.
+        partial = signature_report["status"] != "SIGNED_CHAIN_VALID"
         for row in db.execute("SELECT * FROM events ORDER BY seq"):
             if row["seq"] != expected_seq or row["prev_hash"] != previous_hash:
                 raise VerificationError("ledger sequence or predecessor mismatch")
@@ -346,6 +350,7 @@ def verify_ledger(
             "authority_head": head_version,
             "authority_timeline_complete": authority_timeline_complete,
             "authority_signatures": signature_report,
+            "authority_trust_established": signature_report["status"] == "SIGNED_CHAIN_VALID",
             "verifier": "independent-fsm-verifier-v1",
         }
     except sqlite3.Error as exc:

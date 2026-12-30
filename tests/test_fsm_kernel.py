@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fsm_kernel import AUTHORITY_FILE, KernelError, transition, update_authority, verify_ledger
+from signed_authority_helpers import append_signed_policy, new_test_root
 
 GOOD = {k: True for k in (
     "inventory_complete", "scope_known", "tests_defined", "tests_passed",
@@ -31,6 +32,7 @@ class KernelTests(unittest.TestCase):
         }), encoding="utf-8")
         self.authority_patch = patch("fsm_kernel.AUTHORITY_FILE", self.authority)
         self.authority_patch.start()
+        self.root_key, self.trusted_roots = new_test_root()
 
     def tearDown(self):
         self.authority_patch.stop()
@@ -91,22 +93,22 @@ class KernelTests(unittest.TestCase):
 
     def test_revocation_is_atomic_and_honoured(self):
         self.move("bootstrap")
-        update_authority(self.db, actor="authority-admin", policy={
+        append_signed_policy(self.db, {
             "version": 1,
             "actors": {
                 "ci-runner": ["read_only"],
                 "observer": ["read_only"],
                 "authority-admin": ["manage_authority"],
             },
-        })
+        }, self.root_key, self.trusted_roots)
         with self.assertRaisesRegex(KernelError, "lacks execute_transition"):
             self.move("after-revocation")
         self.assertEqual(verify_ledger(self.db)["seq"], 1)
 
-    def test_policy_change_requires_separate_capability(self):
+    def test_unsigned_policy_change_is_rejected(self):
         self.move("bootstrap")
-        with self.assertRaisesRegex(KernelError, "lacks manage_authority"):
-            update_authority(self.db, actor="ci-runner", policy={
+        with self.assertRaisesRegex(KernelError, "unsigned authority updates are disabled"):
+            update_authority(self.db, actor="authority-admin", policy={
                 "version": 1, "actors": {"ci-runner": ["execute_transition"]}
             })
         self.assertEqual(verify_ledger(self.db)["authority_head"], 1)
