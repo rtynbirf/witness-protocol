@@ -239,45 +239,13 @@ def _current_policy(db: sqlite3.Connection) -> tuple[int, str, dict[str, list[st
 
 
 def update_authority(
-    db_path: str | Path, *, actor: str, policy: dict[str, Any]
+    db_path: str | Path, *, envelope: Mapping[str, Any],
+    trusted_roots: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Append a policy version. Requires manage_authority in the current policy."""
-    if not isinstance(actor, str) or not actor:
-        raise KernelError("invalid administrator actor")
-    actors = _validate_policy(policy)
-    doc = _policy_document(actors)
-    digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
-    db = _connect(db_path)
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        version, _, current = _current_policy(db)
-        if "manage_authority" not in current.get(actor, []):
-            raise KernelError("actor lacks manage_authority authority")
-        previous = db.execute(
-            "SELECT policy_hash FROM authority_versions WHERE version=?", (version,)
-        ).fetchone()["policy_hash"]
-        next_version = version + 1
-        effective_seq = db.execute(
-            "SELECT seq FROM kernel_meta WHERE singleton=1"
-        ).fetchone()["seq"] + 1
-        db.execute(
-            "INSERT INTO authority_versions "
-            "(version,policy_json,policy_hash,previous_hash,created_by,created_at,effective_seq) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (next_version, doc, digest, previous, actor,
-             __import__("datetime").datetime.now(
-                 __import__("datetime").timezone.utc).isoformat(), effective_seq),
-        )
-        db.execute("UPDATE authority_head SET current_version=? WHERE singleton=1",
-                   (next_version,))
-        db.execute("COMMIT")
-        return {"authority_version": next_version, "authority_hash": digest}
-    except Exception:
-        if db.in_transaction:
-            db.execute("ROLLBACK")
-        raise
-    finally:
-        db.close()
+    """Append a signed authority policy version; unsigned writes are disabled."""
+    return update_authority_signed(
+        db_path, envelope=envelope, trusted_roots=trusted_roots,
+    )
 
 
 def update_authority_signed(
