@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from fsm import decide
 from fsm_kernel import KernelError, transition, update_authority
+from authority_test_helpers import make_signed_authority
 from fsm_verifier import VerificationError, _derive_next_state, verify_ledger
 
 GOOD = {key: True for key in (
@@ -128,12 +129,14 @@ class IndependentVerifierTests(unittest.TestCase):
     def test_historical_policy_is_used_after_revocation(self):
         transition(self.db, event_id="before-revoke", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
-        update_authority(self.db, actor="authority-admin", policy={
+        policy = {
             "version": 1, "actors": {
                 "ci-runner": ["read_only"],
                 "authority-admin": ["manage_authority"],
             }
-        })
+        }
+        envelope, roots = make_signed_authority(self.db, "authority-admin", policy)
+        update_authority(self.db, envelope=envelope, trusted_roots=roots)
         result = verify_ledger(self.db)
         # Legacy unsigned authority rows remain verifiable but are not PROVEN.
         self.assertEqual(result["status"], "PARTIAL")
@@ -142,12 +145,14 @@ class IndependentVerifierTests(unittest.TestCase):
     def test_authority_version_creator_must_be_authorized_by_previous_policy(self):
         transition(self.db, event_id="before-authority-change", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
-        update_authority(self.db, actor="authority-admin", policy={
+        policy = {
             "version": 1, "actors": {
                 "ci-runner": ["execute_transition"],
                 "authority-admin": ["manage_authority"],
             }
-        })
+        }
+        envelope, roots = make_signed_authority(self.db, "authority-admin", policy)
+        update_authority(self.db, envelope=envelope, trusted_roots=roots)
         conn = sqlite3.connect(self.db)
         conn.execute(
             "UPDATE authority_versions SET created_by='ci-runner' WHERE version=2"
@@ -156,7 +161,7 @@ class IndependentVerifierTests(unittest.TestCase):
         conn.close()
         with self.assertRaisesRegex(
             VerificationError,
-            "authority version creator lacked manage_authority in the previous policy",
+            "creator column does not match its signature",
         ):
             verify_ledger(self.db)
 
@@ -177,12 +182,14 @@ class IndependentVerifierTests(unittest.TestCase):
     def test_future_authority_version_cannot_authorize_past_event(self):
         transition(self.db, event_id="before-policy-change", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
-        update_authority(self.db, actor="authority-admin", policy={
+        policy = {
             "version": 1, "actors": {
                 "ci-runner": ["execute_transition"],
                 "authority-admin": ["manage_authority"],
             }
-        })
+        }
+        envelope, roots = make_signed_authority(self.db, "authority-admin", policy)
+        update_authority(self.db, envelope=envelope, trusted_roots=roots)
         conn = sqlite3.connect(self.db)
         row = conn.execute(
             "SELECT seq,event_id,prev_hash,from_state,to_state,actor,proof_sha256,"
