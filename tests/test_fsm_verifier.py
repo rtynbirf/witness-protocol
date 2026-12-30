@@ -142,7 +142,8 @@ class IndependentVerifierTests(unittest.TestCase):
             }
         })
         result = verify_ledger(self.db)
-        self.assertEqual(result["status"], "VALID")
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(result["authority_signatures"]["status"], "UNSIGNED_HISTORY")
         self.assertEqual(result["authority_head"], 2)
 
     def test_authority_version_creator_must_be_authorized_by_previous_policy(self):
