@@ -264,7 +264,13 @@ def verify_ledger(
         has_authority = {"authority_version", "authority_hash"} <= event_columns
         expected_seq, previous_hash, state = 1, ZERO_HASH, INITIAL_STATE
         seen_ids: set[str] = set()
-        partial = False
+        # Cryptographic authority is not VALID unless every stored envelope is
+        # verified against operator-supplied roots and no unsigned versions remain.
+        # Legacy/bootstrap rows are retained, but they downgrade the overall result.
+        partial = (
+            signature_report["status"] != "SIGNED_CHAIN_VALID"
+            or signature_report["unsigned_versions"] > 0
+        )
         for row in db.execute("SELECT * FROM events ORDER BY seq"):
             if row["seq"] != expected_seq or row["prev_hash"] != previous_hash:
                 raise VerificationError("ledger sequence or predecessor mismatch")
