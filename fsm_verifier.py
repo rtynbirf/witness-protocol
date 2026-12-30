@@ -267,7 +267,7 @@ def verify_ledger(
         has_authority = {"authority_version", "authority_hash"} <= event_columns
         expected_seq, previous_hash, state = 1, ZERO_HASH, INITIAL_STATE
         seen_ids: set[str] = set()
-        partial = False
+        partial = signature_report["status"] != "SIGNED_CHAIN_VALID"
         for row in db.execute("SELECT * FROM events ORDER BY seq"):
             if row["seq"] != expected_seq or row["prev_hash"] != previous_hash:
                 raise VerificationError("ledger sequence or predecessor mismatch")
