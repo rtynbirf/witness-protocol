@@ -186,8 +186,10 @@ class SignedRegistryTests(unittest.TestCase):
         self.assertEqual(result["created_by"], "recovery-admin")
         report = verify_ledger(self.db, trusted_roots=self.roots)
         self.assertTrue(report["valid"])
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertFalse(report["authority_trust_established"])
         self.assertEqual(report["authority_signatures"]["status"],
-                         "SIGNED_CHAIN_VALID")
+                         "PARTIAL_UNSIGNED_HISTORY")
 
     def test_events_after_signed_update_bind_to_new_version(self):
         update_authority_signed(
