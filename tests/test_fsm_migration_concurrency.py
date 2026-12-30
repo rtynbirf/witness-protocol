@@ -14,8 +14,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from unittest.mock import patch
 
-from fsm_kernel import KernelError, transition, update_authority, verify_ledger
+from fsm_kernel import KernelError, transition, verify_ledger
 from fsm_verifier import VerificationError, verify_ledger as independent_verify
+from signed_authority_helpers import append_signed_policy, new_test_root
 
 GOOD = {k: True for k in (
     "inventory_complete", "scope_known", "tests_defined", "tests_passed",
@@ -238,17 +239,22 @@ class MigrationAndConcurrencyTests(unittest.TestCase):
     def test_historical_replay_after_policy_change(self):
         self.move("hist-1")
         self.move("hist-2")
-        update_authority(self.db, actor="authority-admin", policy={
+        root_key, trusted_roots = new_test_root()
+        append_signed_policy(self.db, {
             "version": 1,
             "actors": {
                 "ci-runner": ["execute_transition"],
                 "authority-admin": ["manage_authority"],
                 "auditor": ["read_only"],
             },
-        })
-        result = independent_verify(self.db)
+        }, root_key, trusted_roots)
+        result = independent_verify(self.db, trusted_roots=trusted_roots)
         self.assertGreaterEqual(result.get("seq", 0), 2)
         self.assertGreaterEqual(result.get("authority_head", 0), 2)
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(
+            result["authority_signatures"]["status"], "PARTIAL_UNSIGNED_HISTORY"
+        )
 
 
     def test_legacy_with_existing_events_survives_migration(self):
