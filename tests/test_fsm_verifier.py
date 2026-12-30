@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from fsm import decide
 from fsm_kernel import KernelError, transition, update_authority
+from signed_authority_helpers import append_signed_policy, new_test_root
 from fsm_verifier import VerificationError, _derive_next_state, verify_ledger
 
 GOOD = {key: True for key in (
@@ -33,6 +34,7 @@ class IndependentVerifierTests(unittest.TestCase):
         }), encoding="utf-8")
         self.authority_patch = patch("fsm_kernel.AUTHORITY_FILE", self.authority)
         self.authority_patch.start()
+        self.root_key, self.trusted_roots = new_test_root()
 
     def tearDown(self):
         self.authority_patch.stop()
@@ -128,36 +130,29 @@ class IndependentVerifierTests(unittest.TestCase):
     def test_historical_policy_is_used_after_revocation(self):
         transition(self.db, event_id="before-revoke", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
-        update_authority(self.db, actor="authority-admin", policy={
+        append_signed_policy(self.db, {
             "version": 1, "actors": {
                 "ci-runner": ["read_only"],
                 "authority-admin": ["manage_authority"],
             }
-        })
-        result = verify_ledger(self.db)
-        self.assertEqual(result["status"], "VALID")
+        }, self.root_key, self.trusted_roots)
+        result = verify_ledger(self.db, trusted_roots=self.trusted_roots)
+        self.assertEqual(result["status"], "PARTIAL")
         self.assertEqual(result["authority_head"], 2)
+        self.assertFalse(result["authority_trust_established"])
+        self.assertEqual(result["authority_signatures"]["status"], "PARTIAL_UNSIGNED_HISTORY")
 
-    def test_authority_version_creator_must_be_authorized_by_previous_policy(self):
+    def test_unsigned_authority_version_creation_is_rejected(self):
         transition(self.db, event_id="before-authority-change", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
-        update_authority(self.db, actor="authority-admin", policy={
-            "version": 1, "actors": {
-                "ci-runner": ["execute_transition"],
-                "authority-admin": ["manage_authority"],
-            }
-        })
-        conn = sqlite3.connect(self.db)
-        conn.execute(
-            "UPDATE authority_versions SET created_by='ci-runner' WHERE version=2"
-        )
-        conn.commit()
-        conn.close()
-        with self.assertRaisesRegex(
-            VerificationError,
-            "authority version creator lacked manage_authority in the previous policy",
-        ):
-            verify_ledger(self.db)
+        with self.assertRaisesRegex(KernelError, "unsigned authority updates are disabled"):
+            update_authority(self.db, actor="authority-admin", policy={
+                "version": 1, "actors": {
+                    "ci-runner": ["execute_transition"],
+                    "authority-admin": ["manage_authority"],
+                }
+            })
+        self.assertEqual(verify_ledger(self.db)["authority_head"], 1)
 
     def test_missing_historical_version_is_rejected(self):
         transition(self.db, event_id="bound", actor="ci-runner",
@@ -176,12 +171,12 @@ class IndependentVerifierTests(unittest.TestCase):
     def test_future_authority_version_cannot_authorize_past_event(self):
         transition(self.db, event_id="before-policy-change", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
-        update_authority(self.db, actor="authority-admin", policy={
+        append_signed_policy(self.db, {
             "version": 1, "actors": {
                 "ci-runner": ["execute_transition"],
                 "authority-admin": ["manage_authority"],
             }
-        })
+        }, self.root_key, self.trusted_roots)
         conn = sqlite3.connect(self.db)
         row = conn.execute(
             "SELECT seq,event_id,prev_hash,from_state,to_state,actor,proof_sha256,"
