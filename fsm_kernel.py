@@ -305,19 +305,18 @@ def update_authority_signed(
         ).fetchone()
         if head is None:
             raise KernelError("authority head is missing")
-        current = db.execute(
-            "SELECT policy_hash FROM authority_versions WHERE version=?",
-            (head["current_version"],),
-        ).fetchone()
-        if current is None:
-            raise KernelError("current authority version is missing")
+        current_version, current_hash, current_policy = _current_policy(db)
+        if int(head["current_version"]) != current_version:
+            raise KernelError("authority head changed during signed update")
         try:
             verdict = verify_signed_authority(
                 envelope, trusted_roots,
-                expected_previous_hash=current["policy_hash"],
+                expected_previous_hash=current_hash,
             )
         except AuthoritySignatureError as exc:
             raise KernelError("signed authority envelope rejected: " + str(exc)) from exc
+        if "manage_authority" not in current_policy.get(verdict["created_by"], []):
+            raise KernelError("signed authority creator lacks manage_authority in the previous policy")
         actors = _validate_policy(dict(envelope["policy"]))
         doc = _policy_document(actors)
         digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
