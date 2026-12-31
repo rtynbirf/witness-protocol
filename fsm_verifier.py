@@ -234,6 +234,8 @@ def _verify_signed_envelopes(
     return {
         "status": status, "signed_versions": signed,
         "unsigned_versions": unsigned,
+        "unsigned_history_present": unsigned > 0,
+        "trusted_roots_supplied": trusted_roots is not None,
     }
 
 
