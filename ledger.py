@@ -99,7 +99,7 @@ def ledger_lock(ledger_path):
             import msvcrt
             stream.seek(0, os.SEEK_END)
             if stream.tell() == 0:
-                stream.write(b"\\0")
+                stream.write(b"\0")
                 stream.flush()
             stream.seek(0)
             msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
@@ -145,7 +145,7 @@ def append_witness(witness_path, ledger_path=LEDGER, root=None):
             raw = ledger_path.read_bytes()
             # A non-newline-terminated tail is an interrupted/ambiguous record.
             # Never silently truncate or append behind it.
-            if raw and not raw.endswith(b"\\n"):
+            if raw and not raw.endswith(b"\n"):
                 raise ValueError("последняя запись летописи не завершена переводом строки; требуется ручное восстановление")
             existing = [json.loads(x) for x in raw.decode("utf-8").splitlines() if x.strip()]
 
@@ -162,7 +162,7 @@ def append_witness(witness_path, ledger_path=LEDGER, root=None):
         }
         entry = dict(body, entry_hash=digest(body))
         with ledger_path.open("ab") as stream:
-            stream.write(canonical(entry) + b"\\n")
+            stream.write(canonical(entry) + b"\n")
             stream.flush()
             os.fsync(stream.fileno())
         return entry
