@@ -85,6 +85,40 @@ def verify_ledger(ledger_path=LEDGER, root=None, verify_witness_files=True):
     return True, count, "цепь цела"
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def ledger_lock(ledger_path):
+    """Cross-process exclusive lock; lock file is stable and never unlinked."""
+    lock_path = Path(str(ledger_path) + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() == 0:
+                stream.write(b"\0")
+                stream.flush()
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    finally:
+        stream.close()
+
+
 def append_witness(witness_path, ledger_path=LEDGER, root=None):
     ledger_path = Path(ledger_path)
     root = Path(root) if root is not None else ledger_path.parent
@@ -96,30 +130,42 @@ def append_witness(witness_path, ledger_path=LEDGER, root=None):
         relative_path = witness_path.relative_to(root.resolve()).as_posix()
     except ValueError:
         raise ValueError("путь свидетельства выходит за корень тела")
-    record = load_witness(witness_path)
-    ok, count, message = verify_ledger(ledger_path, root=root)
-    if not ok:
-        raise ValueError("сначала восстановить целостность летописи: " + message)
-    existing = []
-    if ledger_path.exists():
-        existing = [json.loads(x) for x in ledger_path.read_text(encoding="utf-8").splitlines() if x.strip()]
-    if any(x["witness_id"] == record["witness_id"] for x in existing):
-        raise ValueError("свидетельство уже внесено: " + record["witness_id"])
-    prev = existing[-1]["entry_hash"] if existing else GENESIS
-    body = {
-        "seq": count + 1,
-        "witness_id": record["witness_id"],
-        "witness_path": relative_path,
-        "witness_sha256": witness_digest(record),
-        "prev_hash": prev,
-    }
-    entry = dict(body, entry_hash=digest(body))
+
+    # Serialize the complete read/verify/deduplicate/derive/append transaction.
+    # All cooperating writers use the same persistent sidecar lock.
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    with ledger_path.open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write(canonical(entry).decode("utf-8") + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    return entry
+    with ledger_lock(ledger_path):
+        record = load_witness(witness_path)
+        ok, count, message = verify_ledger(ledger_path, root=root)
+        if not ok:
+            raise ValueError("сначала восстановить целостность летописи: " + message)
+
+        existing = []
+        if ledger_path.exists():
+            raw = ledger_path.read_bytes()
+            # A non-newline-terminated tail is an interrupted/ambiguous record.
+            # Never silently truncate or append behind it.
+            if raw and not raw.endswith(b"\n"):
+                raise ValueError("последняя запись летописи не завершена переводом строки; требуется ручное восстановление")
+            existing = [json.loads(x) for x in raw.decode("utf-8").splitlines() if x.strip()]
+
+        if any(x["witness_id"] == record["witness_id"] for x in existing):
+            raise ValueError("свидетельство уже внесено: " + record["witness_id"])
+
+        prev = existing[-1]["entry_hash"] if existing else GENESIS
+        body = {
+            "seq": count + 1,
+            "witness_id": record["witness_id"],
+            "witness_path": relative_path,
+            "witness_sha256": witness_digest(record),
+            "prev_hash": prev,
+        }
+        entry = dict(body, entry_hash=digest(body))
+        with ledger_path.open("ab") as stream:
+            stream.write(canonical(entry) + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        return entry
 
 
 def main(argv=None):
