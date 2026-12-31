@@ -154,6 +154,25 @@ class IndependentVerifierTests(unittest.TestCase):
             })
         self.assertEqual(verify_ledger(self.db)["authority_head"], 1)
 
+    def test_mixed_signed_and_unsigned_history_reports_both_dimensions_without_roots(self):
+        transition(self.db, event_id="before-signed-authority", actor="ci-runner",
+                   proof_sha256=PROOF, facts=GOOD)
+        append_signed_policy(self.db, {
+            "version": 1, "actors": {
+                "ci-runner": ["execute_transition"],
+                "authority-admin": ["manage_authority"],
+            }
+        }, self.root_key, self.trusted_roots)
+
+        result = verify_ledger(self.db, trusted_roots=None)
+        signatures = result["authority_signatures"]
+        self.assertEqual(signatures["status"], "ROOTS_NOT_SUPPLIED")
+        self.assertEqual(signatures["signed_versions"], 1)
+        self.assertEqual(signatures["unsigned_versions"], 1)
+        self.assertTrue(signatures["unsigned_history_present"])
+        self.assertFalse(signatures["trusted_roots_supplied"])
+        self.assertEqual(result["status"], "PARTIAL")
+
     def test_missing_historical_version_is_rejected(self):
         transition(self.db, event_id="bound", actor="ci-runner",
                    proof_sha256=PROOF, facts=GOOD)
