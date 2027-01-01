@@ -3,4 +3,5 @@ on: [push, pull_request]
 
 jobs:
   protocol:
-    uses: rtynbirf/assembly-protocol/.github/workflows/protocol.yml@main
+    # центральная гвардия (правило 27) из репо-источника, пин по SHA (канон М-28)
+    uses: rtynbirf/assembly-protocol/.github/workflows/protocol.yml@14279ba356f46a03014b402872b8758844869642 # main@2027-01-01
