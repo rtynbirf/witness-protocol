@@ -1,6 +1,6 @@
 # OpenSSF Scorecard — автоматический supply-chain аудит публичного репо.
-# Результаты: https://scorecard.dev/viewer/?uri=github.com/rtynbirf/repo-seed
-# Публикуются в Code Scanning (Security tab) + бейдж в README.
+# Результаты: https://scorecard.dev/viewer/?uri=github.com/rtynbirf/witness-protocol
+# Публикуются в Code Scanning (Security tab).
 name: Scorecard supply-chain security
 
 on:

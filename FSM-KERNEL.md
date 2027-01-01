@@ -78,6 +78,9 @@ Run it with:
 python3 -c 'from fsm_verifier import verify_ledger; print(verify_ledger("state.sqlite"))'
 ```
 
+`fsm_verifier` needs the `cryptography` package (`python3 -m pip install -r requirements.txt`)
+for its Ed25519 authority-signature checks; the ledger itself is plain SQLite.
+
 The test suite includes exhaustive differential vectors over all 1,024 boolean
 fact combinations for each non-terminal state, plus a re-hashed illegal-event
 case. Differential agreement is evidence of implementation conformance over

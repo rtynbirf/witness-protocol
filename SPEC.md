@@ -1,6 +1,6 @@
 # ПРОТОКОЛ СВИДЕТЕЛЬСТВА · SPEC v0.2
 
-> Издан 2026-12-28 из живой практики организма rtynbirf (тело-вещество: `genesis-engine-project/genesis`, corpus `cycle-212`, 70+ свидетельств; автомат `invariant-witness` в 87 телах флота).
+> Издан 2026-12-28 из живой практики организма rtynbirf (тело-вещество: `genesis-v05`/`GENESIS` — на момент издания `genesis-engine-project/genesis`, corpus `cycle-212`, 70+ свидетельств; автомат `invariant-witness` в 87 телах флота).
 
 ## 1. Назначение
 

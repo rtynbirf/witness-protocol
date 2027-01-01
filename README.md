@@ -20,16 +20,23 @@
 ## Проверка
 
 ```bash
-python3 verify_witness.py --selftest
-python3 verify_witness.py witness/ --files
-python3 ledger.py --verify
+python3 verify_witness.py --selftest         # stdlib-only
+python3 verify_witness.py witness/ --files   # stdlib-only
+python3 ledger.py --verify                   # stdlib-only
+python3 -m pip install -r requirements.txt   # cryptography — для полного набора тестов
 python3 -m unittest discover -s tests -v
 ```
+
+`verify_witness.py`, `ledger.py`, `fsm.py` и `pentad/pentad.py --selftest` работают на чистом
+Python 3 stdlib. Пакет `cryptography` нужен только Ed25519-проверке подписанных политик
+(`authority_crypto.py`; импортируется модулем `fsm_verifier.py` и функцией
+`fsm_kernel.update_authority_signed`) — без него 5 тестовых модулей ядра реестра
+не импортируются, и полный набор падает на импорте.
 
 ## Происхождение
 
 Практика родилась в организме rtynbirf: автомат `invariant-witness` (87 тел флота),
-такты pentad, `claim→evidence` в lex-domus, вещество-корпус `cycle-212` в genesis.
+такты pentad, `claim→evidence` в lex-domus, вещество-корпус `cycle-212` в genesis-v05.
 Издание — 2026-12-28, агентная сессия по прямому поручению Хозяина.
 
 ## Летопись Дома
@@ -57,4 +64,5 @@ python3 -m unittest discover -s tests -v
 ## Связанные тела
 
 `rtynbirf/invariant-manifest` (ядро инварианта) · `rtynbirf/assembly-protocol` (верификация через исполнение) ·
-`rtynbirf/genesis-engine-project/genesis` (вещество) · `rtynbirf/index` (SSOT-реестр) · `rtynbirf/repo-seed` (мембрана)
+`rtynbirf/genesis-v05` (вещество: GENESIS corpus; в издании протокола 2026-12-28 — `genesis-engine-project/genesis`, тело с тех пор переименовано) ·
+`rtynbirf/index` (SSOT-реестр) · `rtynbirf/repo-seed` (мембрана)
